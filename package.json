@@ -1,6 +1,6 @@
 {
   "name": "hongguo-player-plus",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "红果播放器 Plus：基于 hongguo-open-player 的增强版（扫码登录红果账号 / 账号播放·预约·点赞记录 / 发送弹幕 / 预约下一季）",
   "main": "src/electron/main.js",
   "scripts": {
