@@ -3619,6 +3619,24 @@ html.platform-win .app-header { padding-right: 160px; }
   background: rgba(0, 0, 0, 0.28);
   pointer-events: none;
 }
+/* 启动首屏待播层：仅封面 + 播放提示，不取流 */
+.recommend-idle-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgba(0, 0, 0, 0.32);
+  pointer-events: none;
+}
+.recommend-idle-text {
+  color: #fff;
+  font-size: 13px;
+  letter-spacing: 2px;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+}
 .recommend-pause-icon {
   display: flex;
   align-items: center;

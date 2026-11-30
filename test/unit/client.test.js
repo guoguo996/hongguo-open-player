@@ -49,6 +49,14 @@ test('recommend previews in catalog; theater wheel switches to next recommendati
   await state.loadRecommend();
   assert.equal(state.recommendItem.value.series_id, '1');
   assert.equal(state.viewMode.value, 'catalog', '推荐页内嵌预览播放，不直接进剧场');
+  // 启动首屏不自动取流：展示封面待点击，避免启动即全核转码卡顿
+  assert.equal(state.recommendIdle.value, true);
+  assert.equal(state.recommendDetail.value, null);
+  assert.equal(state.recommendStreamUrl.value, '');
+  // 点击封面后才取分集与流地址
+  state.toggleRecommendPlay();
+  await tick(); await tick();
+  assert.equal(state.recommendIdle.value, false);
   assert.equal(state.recommendDetail.value.series_id, '1');
   assert.equal(state.recommendStreamUrl.value, '/api/stream/v1');
   // 剧场滚轮 = 换一部推荐并直接播放
@@ -79,6 +87,12 @@ test('switchTab recommend routes to the recommend endpoint with in-page preview,
   assert.ok(requests.includes('/api/recommend/next'));
   assert.ok(!requests.some(u => u.startsWith('/api/catalog')));
   assert.equal(state.viewMode.value, 'catalog', '推荐 tab 页内预览播放，不进剧场');
+  // 启动首屏不自动取流：idle 展示封面，点击后才拉流
+  assert.equal(state.recommendIdle.value, true);
+  assert.equal(state.recommendStreamUrl.value, '');
+  state.toggleRecommendPlay();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(state.recommendStreamUrl.value, '/api/stream/v1');
 });
 

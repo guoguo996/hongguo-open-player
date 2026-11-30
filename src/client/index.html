@@ -155,6 +155,7 @@
           <div class="recommend-cover-wrapper recommend-preview" @click="toggleRecommendPlay" role="button" tabindex="0" @keydown.enter="toggleRecommendPlay" aria-label="播放或暂停推荐预览">
             <video v-if="recommendStreamUrl" ref="recommendVideoEl" :key="recommendStreamUrl" class="recommend-video" :src="recommendStreamUrl" playsinline autoplay preload="auto" @play="recommendPlaying = true" @pause="recommendPlaying = false" @waiting="recommendBuffering = true" @playing="recommendBuffering = false" @ended="onRecommendEnded" @error="onRecommendPreviewError"></video>
             <div v-else class="recommend-cover-fallback" :style="{ backgroundImage: `url('${recommendItem.cover}')` }"></div>
+            <div v-if="recommendIdle" class="recommend-idle-overlay"><span class="recommend-pause-icon">▶</span><span class="recommend-idle-text">点击播放</span></div>
             <div v-if="recommendBuffering && recommendStreamUrl" class="recommend-buffering"><div class="spinner"></div></div>
             <div v-else-if="recommendStreamUrl && !recommendPlaying" class="recommend-pause-overlay"><span class="recommend-pause-icon">▶</span></div>
             <span class="episode-badge">第 {{ recommendEpIndex }} 集 / 全 {{ recommendDetail?.total || recommendItem.episode_count || '?' }} 集</span>

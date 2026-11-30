@@ -37,6 +37,9 @@ const app = createApp({
     const recommendStreamUrl = ref('');
     const recommendPlaying = ref(false);
     const recommendBuffering = ref(false);
+    // 启动首屏不自动取流：整集下载 + ffmpeg 全核转码会造成启动卡顿，第一部剧先展示封面，点击后再播
+    const recommendIdle = ref(false);
+    let recommendAutoStarted = false;
     let recommendRequest = 0;
     let lastRecommendWheelAt = 0;
 
@@ -1447,7 +1450,9 @@ const app = createApp({
         if (!data || data.success === false || !data.item) throw new Error(data?.error || '推荐加载失败');
         recommendItem.value = data.item;
         // 剧场内（滚轮/换一个）：换一部并直接播放；推荐页内：红果式嵌入预览播放器。
+        // 启动后第一部剧不自动取流，展示封面待点击；用户点过一次后恢复红果式自动预览。
         if (viewMode.value === 'theater') await openTheater(data.item);
+        else if (!recommendAutoStarted) beginRecommendIdle(data.item);
         else await startRecommendPreview(data.item, request);
       } catch (err) {
         if (request !== recommendRequest) return;
@@ -1458,8 +1463,22 @@ const app = createApp({
       }
     }
 
-    // 推荐页内嵌预览：取第一集直链自动播放；集播完自动连下一集；「观看完整视频」进剧场。
+    // 启动首屏待播：停旧会话、清空预览，仅展示封面；点击封面后由 toggleRecommendPlay 启动预览
+    function beginRecommendIdle(item) {
+      stopRecommendBytevc2();
+      recommendItem.value = item;
+      recommendStreamUrl.value = '';
+      recommendDetail.value = null;
+      recommendPlaying.value = false;
+      recommendBuffering.value = false;
+      recommendEpIndex.value = 1;
+      recommendIdle.value = true;
+    }
+
+    // 推荐页内嵌预览：取第一集直链播放；集播完自动连下一集；「观看完整视频」进剧场。
     async function startRecommendPreview(item, request) {
+      recommendIdle.value = false;
+      recommendAutoStarted = true;
       stopRecommendBytevc2(); // 换剧前停掉旧流式会话
       recommendStreamUrl.value = '';
       recommendDetail.value = null;
@@ -1489,6 +1508,11 @@ const app = createApp({
     }
 
     function toggleRecommendPlay() {
+      if (recommendIdle.value) {
+        if (!recommendItem.value) return;
+        startRecommendPreview(recommendItem.value, recommendRequest);
+        return;
+      }
       const video = recommendVideoEl.value;
       if (!video) return;
       if (video.paused) video.play().catch(() => {});
@@ -2930,6 +2954,7 @@ const app = createApp({
       recommendItem,
       loadingRecommend,
       recommendError,
+      recommendIdle,
       recommendVideoEl,
       recommendDetail,
       recommendEpIndex,
