@@ -139,6 +139,9 @@ class DramaService {
       tags: Array.isArray(data.tags) ? data.tags : [],
       episode_label: data.episode_label || '',
       social_info: data.social_info || null,
+      // App 通道的整剧收藏数/状态（官网 social_info 缺失时前端用它兜底；收藏=follow 语义）
+      series_collect_count: episodeSocial ? (Number(episodeSocial.series_collect_count) || 0) : 0,
+      series_collected: episodeSocial ? Boolean(episodeSocial.collected) : null,
       celebrities: Array.isArray(data.celebrities) ? data.celebrities : [],
       episodes: data.episodes.map(ep => {
         const social = episodeSocial && episodeSocial.episodes.get(String(ep.vid));

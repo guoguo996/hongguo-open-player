@@ -376,6 +376,15 @@
             <!-- 红果式右侧互动操作栏 -->
             <div class="player-action-rail">
               <button
+                class="rail-btn rail-collect"
+                :class="{ active: socialState.collected }"
+                :disabled="socialBusy"
+                :title="account.logged_in ? (socialState.collected ? '取消收藏' : '收藏') : '登录后收藏'"
+                @click="toggleCollect">
+                <span class="rail-icon">{{ socialState.collected ? '⭐' : '☆' }}</span>
+                <span class="rail-count">{{ formatCount(socialState.collect_count) }}</span>
+              </button>
+              <button
                 class="rail-btn rail-like"
                 :class="{ active: socialState.liked }"
                 :disabled="socialBusy"
@@ -390,15 +399,6 @@
                 @click="openComments">
                 <span class="rail-icon">💬</span>
                 <span class="rail-count">{{ formatCount(socialState.comment_count) }}</span>
-              </button>
-              <button
-                class="rail-btn rail-collect"
-                :class="{ active: socialState.collected }"
-                :disabled="socialBusy"
-                :title="account.logged_in ? (socialState.collected ? '取消收藏' : '收藏') : '登录后收藏'"
-                @click="toggleCollect">
-                <span class="rail-icon">{{ socialState.collected ? '⭐' : '☆' }}</span>
-                <span class="rail-count">{{ formatCount(socialState.collect_count) }}</span>
               </button>
             </div>
           </div>

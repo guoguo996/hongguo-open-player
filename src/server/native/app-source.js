@@ -1121,6 +1121,9 @@ async function fetchSeriesEpisodeSocial(seriesId, callerSignal) {
     }
     const data = {
         series_like_count: Number(videoData.digg_cnt) || 0,
+        // 红果语义：收藏 = follow（追更），followed_cnt 为整剧收藏数、followed 为收藏状态
+        series_collect_count: Number(videoData.followed_cnt) || 0,
+        collected: Boolean(videoData.followed),
         liked: Boolean(videoData.has_digg),
         episodes,
     };

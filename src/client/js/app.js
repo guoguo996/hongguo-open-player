@@ -665,7 +665,8 @@ const app = createApp({
       socialState.value = {
         // 点赞数按“本集”取，和红果 App 一致；接口不可用时才回退整剧统计
         like_count: hasEpisodeLikes ? Number(episode.like_count) : (Number(info.like_count) || 0),
-        collect_count: Number(info.favorite_count) || 0,
+        // 收藏数：优先 App 社交接口的整剧收藏数（followed_cnt），官网 social_info 兜底
+        collect_count: Number(activeSeries.value?.series_collect_count) || Number(info.favorite_count) || 0,
         comment_count: Number(episode?.comment_count) || socialState.value.comment_count || 0,
         liked: episode && typeof episode.liked === 'boolean' ? episode.liked : flags.liked,
         collected: flags.collected,
