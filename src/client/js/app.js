@@ -110,6 +110,43 @@ const app = createApp({
     const isFullscreen = ref(false);
     const isControlsHidden = ref(false);
     let controlsHideTimer = null;
+    // 切集/换源进行中：不吃中央 ▶ 大按钮、不上缓冲遮罩、不弹控制条（自动连播要无感衔接）
+    const isSwitchingEpisode = ref(false);
+    // 缓冲遮罩延迟显示：短暂加载不闪一块遮罩，真卡住超过 400ms 才出现
+    const bufferingVisible = ref(false);
+    let bufferingVisibleTimer = null;
+    watch(isBuffering, (value) => {
+      clearTimeout(bufferingVisibleTimer);
+      if (!value) { bufferingVisible.value = false; return; }
+      bufferingVisibleTimer = setTimeout(() => {
+        if (isBuffering.value) bufferingVisible.value = true;
+      }, 400);
+    });
+    // 自动连播"保持隐藏"保护：切集前若控制条是隐藏的，就钉住它直到播放稳定或用户真的操作。
+    let continuityGuardUntil = 0;
+    let continuityGuardHide = false;
+    function armContinuityGuard() {
+      continuityGuardHide = isControlsHidden.value;
+      continuityGuardUntil = continuityGuardHide ? Date.now() + 8000 : 0;
+    }
+    function disarmContinuityGuard() {
+      continuityGuardUntil = 0;
+      continuityGuardHide = false;
+    }
+    function continuityGuardActive() {
+      return continuityGuardHide && Date.now() < continuityGuardUntil;
+    }
+    let suppressControlsUntil = 0;
+    function suppressControlsBriefly(ms = 1500) { suppressControlsUntil = Date.now() + ms; }
+    function controlsSuppressed() { return isSwitchingEpisode.value || Date.now() < suppressControlsUntil; }
+    function releaseControlsSuppression() { suppressControlsUntil = 0; }
+    function idleControlsHideActive() {
+      return (isFullscreen.value || viewMode.value === 'theater') && isPlaying.value && !isScrubbing.value;
+    }
+    // 状态级兜底：保护窗口内任何"显示控制条"的路径都被同步改回隐藏（不产生可见帧）
+    watch(isControlsHidden, (hidden) => {
+      if (!hidden && continuityGuardActive()) isControlsHidden.value = true;
+    }, { flush: 'sync' });
     const previewTime = ref(0);
     const previewPercent = ref(0);
     const showPreview = ref(false);
@@ -617,6 +654,9 @@ const app = createApp({
     const qr = ref({ token: '', qrcode: '', expire_at: 0, countdown: 0, status: 'idle', notice: '', loading: false });
     let qrPollTimer = null;
     let qrCountdownTimer = null;
+    // 手机号 + 短信验证码登录（与扫码并存）
+    const sms = ref({ mobile: '', code: '', busy: false, countdown: 0, notice: '', masked: '' });
+    let smsCountdownTimer = null;
     const relatedWorks = ref([]);
     const relatedWorksLoading = ref(false);
     const relatedWorksNotice = ref('');
@@ -888,6 +928,72 @@ const app = createApp({
     function stopQrPolling() {
       if (qrPollTimer) { clearInterval(qrPollTimer); qrPollTimer = null; }
       if (qrCountdownTimer) { clearInterval(qrCountdownTimer); qrCountdownTimer = null; }
+    }
+
+    // ── 短信验证码登录 ──
+    function startSmsCountdown(seconds) {
+      clearInterval(smsCountdownTimer);
+      sms.value = { ...sms.value, countdown: Math.max(0, Number(seconds) || 60) };
+      smsCountdownTimer = setInterval(() => {
+        if (sms.value.countdown <= 0) { clearInterval(smsCountdownTimer); return; }
+        sms.value = { ...sms.value, countdown: sms.value.countdown - 1 };
+      }, 1000);
+    }
+
+    async function sendSmsLoginCode() {
+      if (sms.value.busy || sms.value.countdown > 0) return;
+      const mobile = String(sms.value.mobile || '').trim();
+      if (!mobile) { sms.value = { ...sms.value, notice: '请输入手机号' }; return; }
+      sms.value = { ...sms.value, busy: true, notice: '' };
+      try {
+        const res = await fetch('/api/account/login/sms/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mobile }),
+        }).then(r => r.json());
+        if (res.error) {
+          if (res.retry_after) startSmsCountdown(res.retry_after);
+          sms.value = { ...sms.value, busy: false, notice: res.error };
+          return;
+        }
+        sms.value = { ...sms.value, busy: false, masked: res.mobile || mobile, notice: `验证码已发送至 ${res.mobile || mobile}` };
+        startSmsCountdown(res.retryAfter || 60);
+      } catch (_) {
+        sms.value = { ...sms.value, busy: false, notice: '验证码发送失败，请检查网络' };
+      }
+    }
+
+    async function verifySmsLogin() {
+      if (sms.value.busy) return;
+      const code = String(sms.value.code || '').trim();
+      if (!code) { sms.value = { ...sms.value, notice: '请输入短信验证码' }; return; }
+      sms.value = { ...sms.value, busy: true, notice: '' };
+      try {
+        const res = await fetch('/api/account/login/sms/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code }),
+        }).then(r => r.json());
+        if (res.error) {
+          if (res.retry_after) startSmsCountdown(res.retry_after);
+          sms.value = { ...sms.value, busy: false, notice: res.error };
+          return;
+        }
+        if (res.success) {
+          account.value = {
+            logged_in: Boolean(res.logged_in), user: res.user || null,
+            expired: Boolean(res.expired), notice: res.notice || '',
+            storage_encrypted: Boolean(res.storage_encrypted),
+          };
+          sms.value = { ...sms.value, busy: false, code: '', notice: '' };
+          stopQrPolling();
+          switchAccountTab('history');
+        } else {
+          sms.value = { ...sms.value, busy: false, notice: res.notice || '登录未成功，请重试' };
+        }
+      } catch (_) {
+        sms.value = { ...sms.value, busy: false, notice: '登录请求失败，请检查网络' };
+      }
     }
 
     function startQrCountdown() {
@@ -1224,6 +1330,13 @@ const app = createApp({
     }
 
     function setControlsHidden(hidden) {
+      // 连播/切集期间禁止把控制条显示出来（pause/play 事件时序会让它闪一下）。
+      if (!hidden && (controlsSuppressed() || continuityGuardActive())) {
+        if (typeof document !== 'undefined' && document.body?.classList) {
+          document.body.classList.toggle('hide-cursor', Boolean(isFullscreen.value));
+        }
+        return;
+      }
       isControlsHidden.value = hidden;
       if (typeof document !== 'undefined' && document.body?.classList) {
         document.body.classList.toggle('hide-cursor', Boolean(hidden && isFullscreen.value));
@@ -1231,7 +1344,9 @@ const app = createApp({
     }
 
     function handleWindowMouseMove() {
-      if (isFullscreen.value && isControlsHidden.value) {
+      releaseControlsSuppression();
+      disarmContinuityGuard();
+      if (isControlsHidden.value && (isFullscreen.value || viewMode.value === 'theater')) {
         resetControlsTimer();
       }
     }
@@ -1245,9 +1360,9 @@ const app = createApp({
         setControlsHidden(false);
       }
       clearTimeout(controlsHideTimer);
-      if (isFullscreen.value && isPlaying.value && !isScrubbing.value) {
+      if (idleControlsHideActive()) {
         controlsHideTimer = setTimeout(() => {
-          if (isFullscreen.value && isPlaying.value && !isScrubbing.value) {
+          if (idleControlsHideActive()) {
             setControlsHidden(true);
           }
         }, 2500);
@@ -2231,8 +2346,24 @@ const app = createApp({
       nextTick(() => window.scrollTo?.(0, catalogScrollTop));
     }
 
-    function switchEpisode(ep) {
+    // 切集生命周期：进入切换期后由 onPlay 收尾；15 秒兜底防止播放事件丢失导致状态卡死
+    let switchingSafetyTimer = null;
+    function beginEpisodeSwitch() {
+      isSwitchingEpisode.value = true;
+      clearTimeout(switchingSafetyTimer);
+      switchingSafetyTimer = setTimeout(() => { isSwitchingEpisode.value = false; }, 15000);
+    }
+    function endEpisodeSwitch() {
+      clearTimeout(switchingSafetyTimer);
+      switchingSafetyTimer = null;
+      isSwitchingEpisode.value = false;
+      suppressControlsBriefly(1500);
+    }
+
+    function switchEpisode(ep, { auto = false } = {}) {
       if (activeEpisodeIndex.value === ep.vid_index) return;
+      beginEpisodeSwitch();
+      if (auto) armContinuityGuard();
       saveProgressNow();
       resetPlayback();
       videoErrorMessage.value = '';
@@ -2268,14 +2399,14 @@ const app = createApp({
       }
     }
 
-    function playNextEpisode() {
+    function playNextEpisode(auto = false) {
       if (activeEpisodeIndex.value >= activeEpisodes.value.length) return;
       const next = activeEpisodes.value.find(e => e.vid_index === activeEpisodeIndex.value + 1);
       if (next) {
         // 同步分组
         const group = episodeGroups.value.find(g => next.vid_index >= g.start && next.vid_index <= g.end);
         if (group) currentGroup.value = group;
-        switchEpisode(next);
+        switchEpisode(next, { auto: auto === true });
       }
     }
 
@@ -2394,8 +2525,9 @@ const app = createApp({
       markWatched(activeEpisodeIndex.value);
       if (navigator.mediaSession) navigator.mediaSession.playbackState = 'playing';
       isBuffering.value = false;
+      endEpisodeSwitch();
       reportClientLog('INFO', `播放器起播: 《${activeSeries.value?.series_title || ''}》 第 ${activeEpisodeIndex.value} 集`);
-      resetControlsTimer();
+      if (!controlsSuppressed()) resetControlsTimer();
     }
 
     function checkVideoDimensionsFallback(video) {
@@ -2429,6 +2561,11 @@ const app = createApp({
       if (navigator.mediaSession) navigator.mediaSession.playbackState = 'paused';
       saveProgressNow();
       reportCloudProgress(true);
+      if (controlsSuppressed()) return;
+      // 一集自然播完时的 pause 不要弹控制条（集末或已接近末尾都算）。
+      const video = videoEl.value;
+      const nearEnd = Boolean(video && (video.ended || (Number(video.duration) > 0 && Number(video.duration) - Number(video.currentTime) < 1.2)));
+      if (nearEnd) return;
       setControlsHidden(false);
       clearTimeout(controlsHideTimer);
     }
@@ -2491,7 +2628,9 @@ const app = createApp({
     function onEnded(event) {
       if (event && event.target !== videoEl.value) return;
       console.log('[Player] 本集播放完成，正在无感自动切入下一集...');
-      playNextEpisode();
+      // 集末 pause 可能早于 ended 到达，所以保护必须在切集之前立起来。
+      armContinuityGuard();
+      playNextEpisode(true);
     }
 
     async function onVideoError(e) {
@@ -2811,7 +2950,10 @@ const app = createApp({
       }
 
       if (viewMode.value === 'theater') {
-        resetControlsTimer();
+        // 注意：这里不要 resetControlsTimer()。快进/快退、静音、切集等快捷操作
+        // 只用屏幕中间的 OSD 小字反馈；把上下控制条顶出来会很打断观感。
+        releaseControlsSuppression();
+        disarmContinuityGuard();
         const isSpace = e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar' || e.key?.toLowerCase() === 'k';
         if (isSpace) {
           e.preventDefault();
@@ -2941,7 +3083,7 @@ const app = createApp({
     return {
       savePreferences, danmakuEnabled, showDanmakuSettings, danmakuRows, danmakuOpacity, danmakuFontSize, danmakuFontSizeMin: DANMAKU_FONT_SIZE_MIN, danmakuFontSizeMax: DANMAKU_FONT_SIZE_MAX, changeDanmakuFontSize, danmakuLayerHeight, danmakuSpeed, danmakuLikesPriority, toggleLikesPriority, prioritizeDanmakuItems, estimateDanmakuWidth, calculateRequiredGap, danmakuStatus, danmakuLayer, danmakuColor, toggleDanmaku, loadDanmaku,
       toastText, osdMessage, sidebarOpen, isScrubbing, previewTime, previewPercent, showPreview,
-      isFullscreen, isControlsHidden, resetControlsTimer, clearControlsTimer, setControlsHidden, handleWindowMouseMove,
+      isFullscreen, isControlsHidden, isSwitchingEpisode, bufferingVisible, resetControlsTimer, clearControlsTimer, setControlsHidden, handleWindowMouseMove,
       previewSeek, seekFromSlider, startScrubbing, finishScrubbing,
       viewMode,
       currentTab,
@@ -3074,7 +3216,8 @@ const app = createApp({
       reserveSubTab, reserveSubTabs, visibleRecordItems, switchReserveSubTab,
       cloudRecordKind, isCloudTab,
       openAccountModal, closeAccountModal, onAccountModalKeydown, switchAccountTab,
-      startQrLogin, logoutAccount, loadAccountRecords, playFromCloudRecord,
+      startQrLogin, logoutAccount,
+      sms, sendSmsLoginCode, verifySmsLogin, loadAccountRecords, playFromCloudRecord,
       relatedWorks, relatedWorksLoading, relatedWorksNotice, loadRelatedWorks,
       reservedIds, pendingReserveId, reservingId, askReserve,
       socialState, socialBusy, showComments, comments,
