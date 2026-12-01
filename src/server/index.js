@@ -9,6 +9,7 @@ const streamService = require('./services/streamService');
 const storeService = require('./services/storeService');
 const logger = require('./services/logger');
 const { isValidVid } = require('./native/vid-format');
+const { normalizeDownloadQuality } = require('./native/download-quality');
 
 const app = express();
 // Plus 版默认 8900，避免与原版 hongguo-open-player（8899）同时运行时冲突。
@@ -426,9 +427,14 @@ app.get('/api/search', async (req, res) => {
 app.get('/api/series/:seriesId', async (req, res) => {
   try {
     const { seriesId } = req.params;
-    const detail = await dramaService.getSeriesDetail(seriesId);
-    // 注入用户本地观看历史
     const savedProgress = storeService.getSeriesProgress(seriesId);
+    // 预热起点：客户端指定（云端记录跳集）> 本地续播集 > 第一集。
+    // 传给详情服务后在后台预热 SDK 模型，与响应并行，起播不再同步等冷解析。
+    const startEp = Number(req.query?.start_ep) > 0
+      ? Number(req.query.start_ep)
+      : (Number(savedProgress?.episode_index) || 0);
+    const detail = await dramaService.getSeriesDetail(seriesId, startEp);
+    // 注入用户本地观看历史
     res.json({
       ...detail,
       saved_progress: savedProgress
@@ -467,8 +473,11 @@ app.post('/api/prefetch/:vid', (req, res) => {
     }
   }
   const allowHevc = req.query?.hevc !== '0';
-  if (allowHevc) streamService.prefetch(vid, 'auto', true, 45000, nextVids);
-  else streamService.prefetch(vid, 'auto', true, 45000, nextVids, false);
+  // quality 必须与客户端实际播放请求一致（cacheKey 含 quality），否则用户设置过
+  // 清晰度时预热的是 auto 档，切集时不命中，预热白做
+  const quality = normalizeDownloadQuality(req.query?.quality || 'auto');
+  if (allowHevc) streamService.prefetch(vid, quality, true, 45000, nextVids);
+  else streamService.prefetch(vid, quality, true, 45000, nextVids, false);
   res.sendStatus(202);
 });
 
@@ -660,6 +669,9 @@ async function startServer(preferredPort = PORT) {
   const actualPort = server.address().port;
   logger.info('Server', `🚀 红果播放器 Plus 服务已启动: http://127.0.0.1:${actualPort}`);
   logger.info('Server', `📄 运行日志文件: ${logger.getLogFilePath()}`);
+  // 后台预热 SDK 取源通道：Python 探测 + helper 冷启动可达 20s+，
+  // 提前完成避免服务启动后的首次播放长时间等待。异步执行不阻塞启动。
+  setImmediate(() => require('./native/sdk-playback').warmup());
   return { app, server, port: actualPort };
 }
 

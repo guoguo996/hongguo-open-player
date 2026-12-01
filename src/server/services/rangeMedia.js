@@ -4,7 +4,11 @@ const crypto = require('node:crypto');
 const { createMp4StreamingPlan } = require('../native/hongguo');
 const logger = require('./logger');
 
-async function prepareRangeMedia(variant, requestOptions, signal) {
+// 首屏探测窗口：默认 64KB（覆盖 MP4 元数据）；预热播放计划时传入更大窗口，
+// 把开头的媒体数据一并缓进 plan.segments 的内存缓冲，切集时首帧无需再等 CDN。
+const DEFAULT_PRELOAD_WINDOW = 65535;
+
+async function prepareRangeMedia(variant, requestOptions, signal, preloadWindow = DEFAULT_PRELOAD_WINDOW) {
   const headers = { 'Accept-Encoding': 'identity', ...(variant.userAgent ? { 'User-Agent': variant.userAgent } : {}) };
   const options = { ...requestOptions(variant.url), maxRedirects: 0, headers, signal,
     timeout: 15000, responseType: 'arraybuffer', maxContentLength: 4 * 1024 * 1024 };
@@ -23,7 +27,7 @@ async function prepareRangeMedia(variant, requestOptions, signal) {
     return response.data;
   }
   // A bounded first window combines the size probe with common front-loaded metadata.
-  const probe = await axios.get(variant.url, { ...options, responseType: 'stream', headers: { ...headers, Range: 'bytes=0-65535' } });
+  const probe = await axios.get(variant.url, { ...options, responseType: 'stream', headers: { ...headers, Range: `bytes=0-${preloadWindow}` } });
   probe.data.on('error', () => {});
   if (probe.status !== 206) {
     probe.data.destroy();
@@ -34,7 +38,7 @@ async function prepareRangeMedia(variant, requestOptions, signal) {
   const probeEnd = Number(probeRange[1]);
   total = Number(probeRange[2]);
   if (!Number.isSafeInteger(total) || total < 8 || total > 1024 * 1024 * 1024 ||
-      probeEnd !== Math.min(total - 1, 65535)) {
+      probeEnd !== Math.min(total - 1, preloadWindow)) {
     probe.data.destroy();
     throw new Error('Invalid CDN size probe');
   }

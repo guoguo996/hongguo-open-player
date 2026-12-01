@@ -42,4 +42,10 @@ async function fetchPlayUrl(vid, options = {}) {
   }
 }
 
-module.exports = { fetchPlayUrl };
+// 后台预热取源（SDK 模型层）：与 fetchPlayUrl 同源但只做模型解析，
+// 供打开剧场时提前并行触发，避免起播同步等待 SDK 冷解析。
+function warm(vid) {
+  return sdkPlayback.warmModel(vid);
+}
+
+module.exports = { fetchPlayUrl, warm };

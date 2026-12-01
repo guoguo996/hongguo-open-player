@@ -18,11 +18,18 @@ const REQUEST_TIMEOUT_MS = 60000;
 const MODEL_CACHE_TTL_MS = 2 * 60 * 1000;
 const MODEL_CACHE_MAX = 64;
 const SESSION_CRASH_COOLDOWN_MS = 60 * 1000;
+// 连续空响应（sdk-response-empty）多为设备配额耗尽/灰度封锁而非瞬时抖动：
+// 继续留在会话里只会让每个播放请求都先等一次注定失败的 SDK 解析（实测可达
+// 1.5s~11s），而此时 App 通道通常可用，连续 2 次后冷却降级让其快速回落。
+const EMPTY_RESPONSE_STREAK_COOLDOWN_MS = 60 * 1000;
+const EMPTY_RESPONSE_STREAK_LIMIT = 2;
 const MAX_LINE_BYTES = 2 * 1024 * 1024;
 
 let session = null;
 let sessionCooldownUntil = 0;
 let nextRequestId = 1;
+// 当前会话连续返回空响应的次数：成功即清零，达到上限触发会话冷却降级。
+let emptyResponseStreak = 0;
 const modelCache = new Map();
 // 最近一次 SDK 通道的根因（排除冷却/超时等衍生状态）：SDK_COOLDOWN 只是崩溃后的
 // 60 秒退避提示，客户端需要看到第一次失败的真实原因（缺 Python/依赖/启动崩溃等）。
@@ -189,9 +196,22 @@ function ensureSession() {
             clearTimeout(entry.timer);
             if (reply?.ok === true && reply.model && typeof reply.model === 'object'
                 && typeof reply.userAgent === 'string' && reply.userAgent.trim()) {
+                emptyResponseStreak = 0;
                 entry.resolve({ model: reply.model, userAgent: reply.userAgent.trim().slice(0, 512) });
             } else {
-                entry.reject(sdkError(`SDK helper 取源失败：${String(reply?.error || '未知错误').slice(0, 240)}（阶段 ${String(reply?.stage || '?')}）`, 'SDK_HELPER_FAILED'));
+                const errorText = String(reply?.error || '未知错误');
+                entry.reject(sdkError(`SDK helper 取源失败：${errorText.slice(0, 240)}（阶段 ${String(reply?.stage || '?')}）`, 'SDK_HELPER_FAILED'));
+                if (/sdk-response-empty/i.test(errorText)) {
+                    emptyResponseStreak += 1;
+                    if (emptyResponseStreak >= EMPTY_RESPONSE_STREAK_LIMIT) {
+                        logger.warn('SdkPlayback', `SDK helper 连续 ${emptyResponseStreak} 次空响应（多为设备配额耗尽/灰度封锁），冷却降级 ${EMPTY_RESPONSE_STREAK_COOLDOWN_MS / 1000}s 后自动重试`);
+                        emptyResponseStreak = 0;
+                        // 先失败其余在途请求再杀会话：dropSession 后 close 事件因 session
+                        // 已置空不会触发 failPending，否则它们会挂到各自超时。
+                        failPending(state, sdkError('SDK helper 连续返回空响应，会话冷却降级', 'SDK_HELPER_FAILED'));
+                        dropSession(EMPTY_RESPONSE_STREAK_COOLDOWN_MS);
+                    }
+                }
             }
         }
     });
@@ -274,12 +294,45 @@ function storeCachedModel(vid, value) {
     }
 }
 
+// 同一 vid 的并发模型解析去重：打开剧场时服务端会提前预热目标集模型，
+// 紧随其后的播放请求若命中同一 vid，应共享进行中的请求而不是重复排队。
+const inflightModels = new Map();
+
 async function resolveModel(vid, signal, fresh = false) {
     const cached = fresh ? null : readCachedModel(vid, false);
     if (cached) return cached.value;
-    const result = await requestModel(vid, signal);
-    storeCachedModel(vid, result);
-    return result;
+    const key = String(vid);
+    let shared = inflightModels.get(key);
+    if (!shared) {
+        shared = requestModel(vid, null)
+            .then(value => { storeCachedModel(vid, value); return value; })
+            .finally(() => inflightModels.delete(key));
+        inflightModels.set(key, shared);
+    }
+    if (!signal) return shared;
+    // 共享底层请求，但保留调用方的取消能力：signal 只中断本次等待，
+    // 不取消底层解析（预热完成后模型入缓存，后续请求仍然受益）。
+    return new Promise((resolve, reject) => {
+        const onAbort = () => reject(signal.reason || sdkError('取源已取消', 'ERR_CANCELED'));
+        if (signal.aborted) { onAbort(); return; }
+        signal.addEventListener('abort', onAbort, { once: true });
+        shared.then(
+            value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+            error => { signal.removeEventListener('abort', onAbort); reject(error); },
+        );
+    });
+}
+
+// 后台预热单集的 SDK 模型（不含质量选择与 CDN 探测）：模型解析要驱动官方
+// SDK（unicorn ARM64 模拟），冷 vid 单次可达 9 秒。在打开剧场的详情请求里
+// 并行触发，起播时模型已就绪或已在路上，同步等待只剩纯解析拼接耗时。
+function warmModel(vid) {
+    const key = String(vid || '');
+    if (!isValidVid(key)) return Promise.resolve(false);
+    const cached = modelCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) return Promise.resolve(false);
+    if (inflightModels.has(key)) return Promise.resolve(false);
+    return resolveModel(key, null, false).then(() => true).catch(() => false);
 }
 
 async function fetchSdkPlayUrl(vid, options = {}) {
@@ -313,6 +366,20 @@ function clearSdkModelCache() {
     modelCache.clear();
 }
 
+// 服务启动时后台预热：Python 解释器探测（spawnSync 逐个候选，含完整的
+// unicorn/pycryptodome 导入）+ helper 冷启动（SDK 初始化）合计可达 20 秒以上，
+// 若留在首次播放的同步链路里，用户会盯着加载环等很久。提前在启动阶段完成，
+// 播放时只余纯取源耗时。失败只告警不阻塞启动（如未装 Python 时 SDK 通道
+// 会按原有逻辑在取源时报错回落 App 通道）。
+function warmup() {
+    try {
+        ensureSession();
+        logger.info('SdkPlayback', 'SDK helper 已预热就绪');
+    } catch (error) {
+        logger.warn('SdkPlayback', `SDK helper 预热跳过: ${error.message}`);
+    }
+}
+
 function shutdownSdkPlayback() {
     dropSession();
     modelCache.clear();
@@ -322,4 +389,4 @@ process.on('exit', () => {
     if (session && !session.child.killed) session.child.kill();
 });
 
-module.exports = { fetchSdkPlayUrl, clearSdkModelCache, shutdownSdkPlayback, lastSdkFailureReason };
+module.exports = { fetchSdkPlayUrl, clearSdkModelCache, shutdownSdkPlayback, warmup, warmModel, lastSdkFailureReason };

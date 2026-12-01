@@ -112,7 +112,7 @@ class DramaService {
   /**
    * 获取剧集详情及全部分集列表
    */
-  async getSeriesDetail(seriesId) {
+  async getSeriesDetail(seriesId, warmStartIndex = 0) {
     if (!seriesId) throw new Error('缺少 series_id 参数');
     const sid = String(seriesId).trim();
     const t0 = Date.now();
@@ -130,7 +130,7 @@ class DramaService {
     } catch (err) {
       logger.warn('DramaService', `获取分集互动数据失败，将回退整剧统计 seriesId=${sid}: ${err.message}`);
     }
-    return {
+    const detail = {
       series_id: sid,
       series_title: data.series_title || '',
       cover: data.cover || '',
@@ -160,6 +160,14 @@ class DramaService {
         };
       })
     };
+    // 后台预热目标集及后两集的 SDK 模型（不含 CDN 探测，与响应返回并行）：
+    // 模型冷解析需驱动官方 SDK，单集可达 9 秒，提前预热让起播只等纯拼接耗时。
+    // warmStartIndex 由路由按 续播集/云端跳集/第一集 计算后传入。
+    const warmStart = Number(warmStartIndex) > 0 ? Number(warmStartIndex) : 1;
+    for (const ep of data.episodes.slice(warmStart - 1, warmStart + 2)) {
+      if (ep?.vid) playSource.warm(ep.vid).catch(() => {});
+    }
+    return detail;
   }
 
   /**

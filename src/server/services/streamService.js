@@ -350,7 +350,11 @@ class StreamService {
     }
     const timer = setTimeout(() => {
       this.prefetchTimers.delete(key);
-      if (this.activeStreams || (this.activeJob && !this.activeJob.background)) return;
+      // 完整预解密（下载/转码整集）开销大，播放中避让；
+      // 但元数据/播放计划预热只做上游签名与 CDN 元数据探测，不占流槽位、
+      // 不下载数据，允许与播放并行——否则自动连播时预热永远被活动播放
+      // 挡掉，切集时播放计划每次都要现场构建（上游取流+CDN 探测），集间卡顿。
+      if (!metadataOnly && (this.activeStreams || (this.activeJob && !this.activeJob.background))) return;
       if (metadataOnly) {
         const controller = new AbortController();
         this.planPrefetch = controller;
@@ -402,9 +406,18 @@ class StreamService {
       nextVids,
     });
     if (this.needsTranscode(info.codec, allowHevc)) {
-      return progressive && Number.isFinite(info.duration) && info.duration > 0 && info.duration <= 86400
-        ? { bytevc2: true, info }
-        : null;
+      if (!(progressive && Number.isFinite(info.duration) && info.duration > 0 && info.duration <= 86400)) return null;
+      // ByteVC2 渐进式计划同样写入缓存：409 协议往返（mse=1 探测 → mse=stream 起播）
+      // 与客户端重试会连续到达，同一 vid 短时间内要取源多次；不缓存则每次都重新走
+      // 一遍上游取源（SDK 失败回落 App 时单次可达 10 秒以上），切集时表现为长时间加载。
+      const bytevc2Plan = { bytevc2: true, info, bytes: 0 };
+      const active = this.plans.get(key);
+      if (active?.active) return active.plan;
+      this.plans.set(key, { plan: bytevc2Plan, expires: Date.now() + 60000 });
+      while (this.plans.size > 8 || [...this.plans.values()].reduce((sum, item) => sum + (item.plan.bytes || 0), 0) > this.maxPlanBytes) {
+        this.plans.delete(this.plans.keys().next().value);
+      }
+      return bytevc2Plan;
     }
     let lastError;
     let hasRangeUnsupported = false;
@@ -414,7 +427,14 @@ class StreamService {
     for (const variant of variants) {
       signal.throwIfAborted();
       try {
-        const plan = await rangeMedia.prepareRangeMedia({ ...variant, contentKey: variant.contentKey || info.contentKey }, this.requestOptions, signal);
+        // 预热路径（minValidityMs>0）把首屏窗口扩大到 2MB：除 MP4 元数据外，
+        // 开头的媒体数据也一并缓进计划内存，自动连播切集时首帧直接命中缓冲，
+        // 无需再等 CDN 往返，实现秒切。
+        const plan = await rangeMedia.prepareRangeMedia(
+          { ...variant, contentKey: variant.contentKey || info.contentKey },
+          this.requestOptions, signal,
+          minValidityMs > 0 ? 2 * 1024 * 1024 : undefined,
+        );
         // Another request may have started serving a plan while this one was preparing.
         const active = this.plans.get(key);
         if (active?.active) return active.plan;

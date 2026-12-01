@@ -2275,7 +2275,9 @@ const app = createApp({
       isBuffering.value = true;
       reportClientLog('INFO', `打开短剧剧场: 《${drama.series_title || ''}》(seriesId=${drama.series_id})`);
       try {
-        const detail = await fetch(`/api/series/${encodeURIComponent(drama.series_id)}`).then(r => r.json());
+        // 云端记录跳集时把目标集号告诉服务端，详情响应期间后台预热对应集的 SDK 模型
+        const warmEp = Number(options.episodeIndex) || 0;
+        const detail = await fetch(`/api/series/${encodeURIComponent(drama.series_id)}${warmEp > 0 ? `?start_ep=${warmEp}` : ''}`).then(r => r.json());
         if (request !== theaterRequest) return;
         if (!detail || !detail.episodes || detail.episodes.length === 0) {
           throw new Error(detail?.error || '获取该短剧分集失败，请重试');
@@ -2613,6 +2615,8 @@ const app = createApp({
             const queryParams = [];
             if (followVids.length) queryParams.push(`next_vids=${encodeURIComponent(followVids.join(','))}`);
             if (!hevcSupported.value) queryParams.push('hevc=0');
+            // quality 必须与播放请求一致：预热 cacheKey 含 quality，档位不同切集时不命中
+            if (videoQuality.value && videoQuality.value !== 'auto') queryParams.push(`quality=${videoQuality.value}`);
             const query = queryParams.length ? `?${queryParams.join('&')}` : '';
             fetch(`/api/prefetch/${encodeURIComponent(next.vid)}${query}`, { method: 'POST' }).catch(() => {});
           }
