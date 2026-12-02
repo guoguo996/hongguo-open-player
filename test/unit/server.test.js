@@ -1,5 +1,11 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const os = require('node:os');
+const path = require('node:path');
+const fs = require('node:fs');
+// 设备持久化目录隔离：必须在 require server（连带创建 playback-device 单例）
+// 之前设置，否则 device API 用例会通过真实单例把 mock 设备写进 data/device.json。
+process.env.HONGGUO_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-server-test-'));
 const { startServer } = require('../../src/server');
 const http = require('node:http');
 const { EventEmitter } = require('node:events');

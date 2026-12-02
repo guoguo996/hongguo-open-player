@@ -2,6 +2,13 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { gunzipSync } = require('node:zlib');
 const { createHash } = require('node:crypto');
+const os = require('node:os');
+const path = require('node:path');
+const fs = require('node:fs');
+// 设备持久化目录隔离：必须在 require app-source（连带创建 playback-device
+// 单例）之前设置，否则单例会读写真实 data/device.json —— 既让依赖"注册 mock
+// 返回 device_id=999"的用例在真实设备已存在时失败，也可能污染用户设备文件。
+process.env.HONGGUO_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-appsource-test-'));
 const appSource = require('../../src/server/native/app-source');
 
 function mockEntry(vid) {

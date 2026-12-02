@@ -358,7 +358,10 @@ class StreamService {
       if (metadataOnly) {
         const controller = new AbortController();
         this.planPrefetch = controller;
-        this.getStreamingPlan(String(vid), quality, controller.signal, minValidityMs, nextVids, false, allowHevc).then(() => {
+        // progressive=true：ByteVC2 转码流的播放计划只在渐进式模式下构建并缓存；
+        // 预热若传 false，构建结果会被直接丢弃（不写缓存），切集时仍要现场重建
+        //（SDK 失败回落 App 时可达 10 秒），预热形同虚设。对普通 Range 流无影响。
+        this.getStreamingPlan(String(vid), quality, controller.signal, minValidityMs, nextVids, true, allowHevc).then(() => {
           logger.info('StreamService', `[Prefetch] 成功预热下一集流分片元数据: vid=${vid}`);
         }).catch(error => {
           if (!controller.signal.aborted) logger.warn('StreamService', `[Prefetch] 下一集元数据预热失败: ${error.message}`);
@@ -393,7 +396,13 @@ class StreamService {
   async getStreamingPlan(vid, quality, signal, minValidityMs = 0, nextVids = [], progressive = false, allowHevc = true) {
     const key = this.cacheKey(vid, quality, allowHevc);
     const cached = this.plans.get(key);
-    if (cached && (cached.active || cached.expires > Date.now() + minValidityMs)) { this.plans.delete(key); this.plans.set(key, cached); return cached.plan; }
+    if (cached && (cached.active || cached.expires > Date.now() + minValidityMs)) {
+      // ByteVC2 渐进式计划只对 mse=1/mse=stream（progressive）请求有效：
+      // mse=buffered 是客户端分片播放失败后的"完整转换"兜底请求，若也返回
+      // 渐进式 409 指令，video 元素会把 JSON 当视频源报 Format error，兜底失效。
+      if (cached.plan.bytevc2 && !progressive) return null;
+      this.plans.delete(key); this.plans.set(key, cached); return cached.plan;
+    }
     const t0 = Date.now();
     logger.info('StreamService', `开始构建流式分片播放计划: vid=${vid}, quality=${quality}`);
     const info = await playSource.fetchPlayUrl(vid, {

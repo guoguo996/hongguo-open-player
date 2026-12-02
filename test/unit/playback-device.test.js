@@ -1,5 +1,12 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const os = require('node:os');
+const path = require('node:path');
+const fs = require('node:fs');
+// 设备持久化目录隔离：必须在 require playback-device 之前设置。persist 默认
+// 依赖 NODE_ENV=test（node --test 不会自动设置），不隔离时未传 dataDir 的用例
+// 会把 mock 设备写进真实 data/device.json。
+process.env.HONGGUO_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-pbdevice-test-'));
 const { createPlaybackDeviceRegistrar } = require('../../src/server/native/playback-device');
 const success = { device_id_str: '123', install_id_str: '456', code: 0 };
 

@@ -113,6 +113,61 @@ test('ByteVC2 without a usable duration falls back to buffered playback', async 
   }
 });
 
+test('metadataOnly prefetch builds and caches the ByteVC2 progressive plan', async () => {
+  // 预热必须按渐进式模式构建 ByteVC2 计划并写入缓存，否则预热白做，
+  // 切集时仍要现场重建（SDK 失败回落 App 时单次可达 10 秒以上）
+  const appSource = require('../../src/server/native/app-source');
+  const original = appSource.fetchAppPlayUrl;
+  let calls = 0;
+  appSource.fetchAppPlayUrl = async () => {
+    calls++;
+    return { codec: 'bytevc2', duration: 46, url: 'https://example.com/video', contentKey: null };
+  };
+  const service = new StreamService();
+  try {
+    service.prefetch('123', 'auto', true, 45000, [], false);
+    await new Promise(resolve => setTimeout(resolve, 4200)); // 等待预热定时器触发
+    const key = service.cacheKey('123', 'auto', false);
+    const cached = service.plans.get(key);
+    assert.equal(cached?.plan?.bytevc2, true);
+    // 切集的 mse=1 探测请求应命中预热缓存，不再取源
+    const signal = new AbortController().signal;
+    assert.equal(await service.getStreamingPlan('123', 'auto', signal, 0, [], true, false), cached.plan);
+    assert.equal(calls, 1);
+  } finally {
+    service.shutdown();
+    appSource.fetchAppPlayUrl = original;
+  }
+});
+
+test('cached ByteVC2 progressive plan ignores buffered fallback requests', async () => {
+  // 客户端分片播放失败后回退 mse=buffered（完整转换兜底），该请求不能命中
+  // 渐进式计划缓存并返回 409 指令，否则 video 元素把 JSON 当视频源报 Format error
+  const appSource = require('../../src/server/native/app-source');
+  const original = appSource.fetchAppPlayUrl;
+  let calls = 0;
+  appSource.fetchAppPlayUrl = async () => {
+    calls++;
+    return { codec: 'bytevc2', duration: 46, url: 'https://example.com/video', contentKey: null };
+  };
+  const service = new StreamService();
+  try {
+    const signal = new AbortController().signal;
+    const plan = await service.getStreamingPlan('123', 'auto', signal, 0, [], true);
+    assert.equal(plan?.bytevc2, true);
+    // 渐进式请求命中缓存，不重复取源
+    assert.equal(await service.getStreamingPlan('123', 'auto', signal, 0, [], true), plan);
+    // buffered 兜底请求忽略渐进式计划，走完整转换路径
+    assert.equal(await service.getStreamingPlan('123', 'auto', signal, 0, [], false), null);
+    // 渐进式请求仍命中同一份缓存
+    assert.equal(await service.getStreamingPlan('123', 'auto', signal, 0, [], true), plan);
+    assert.equal(calls, 1);
+  } finally {
+    service.shutdown();
+    appSource.fetchAppPlayUrl = original;
+  }
+});
+
 test('HTTP ranges support suffix/open end and reject malformed or unsafe offsets', async () => {
   const service = new StreamService();
   service.getStreamingPlan = async () => null;
