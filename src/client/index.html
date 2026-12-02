@@ -1176,6 +1176,23 @@
               <span class="meta-label">项目主页：</span>
               <a class="meta-link" href="https://github.com/guoguo996/hongguo-open-player" target="_blank" rel="noopener">github.com/guoguo996/hongguo-open-player</a>
             </div>
+            <div class="about-meta-item">
+              <span class="meta-label">应用更新：</span>
+              <span class="meta-value about-update-value">
+                <button v-if="updateState === 'idle' || updateState === 'error'" class="about-btn github-btn about-update-btn" @click="checkForUpdate">
+                  {{ updateState === 'error' ? '重新检查' : '检查更新' }}
+                </button>
+                <span v-else-if="updateState === 'checking'" class="about-update-status">正在检查更新...</span>
+                <span v-else-if="updateState === 'latest'" class="about-update-status ok">已是最新版本</span>
+                <span v-else-if="updateState === 'available'" class="about-update-status new">
+                  发现新版本 v{{ updateInfo?.latest }}
+                  <a class="meta-link" :href="updateInfo?.releaseUrl" target="_blank" rel="noopener">查看发布页</a>
+                  <a v-if="updateInfo?.downloadUrl" class="meta-link" :href="updateInfo?.downloadUrl" target="_blank" rel="noopener">下载安装包</a>
+                </span>
+              </span>
+            </div>
+            <div v-if="updateState === 'available' && updateInfo?.notes" class="about-update-notes">{{ updateInfo.notes }}</div>
+            <div v-if="updateState === 'error'" class="about-update-status error">{{ updateError }}</div>
           </div>
           <div class="about-disclaimer">
             <strong>免责声明：</strong>

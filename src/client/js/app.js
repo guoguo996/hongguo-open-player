@@ -473,6 +473,26 @@ const app = createApp({
     watch([danmakuLayer, videoEl, danmakuRows, danmakuFontSize, danmakuSpeed, danmakuLikesPriority], refreshDanmakuEngine, { flush: 'post' });
     const showAboutModal = ref(false);
     const appVersion = ref('');
+    // ================= 关于弹窗：手动检查应用更新 =================
+    const updateState = ref('idle'); // idle / checking / latest / available / error
+    const updateInfo = ref(null);
+    const updateError = ref('');
+
+    async function checkForUpdate() {
+      if (updateState.value === 'checking') return;
+      updateState.value = 'checking';
+      updateError.value = '';
+      try {
+        const res = await fetch('/api/system/update-check');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(typeof data?.error === 'string' ? data.error : '检查更新失败');
+        updateInfo.value = data;
+        updateState.value = data.hasUpdate ? 'available' : 'latest';
+      } catch (error) {
+        updateError.value = error.message || '检查更新失败，请稍后重试';
+        updateState.value = 'error';
+      }
+    }
     const showShortcutsModal = ref(false);
 
     // ================= 应用设置：老板键（全局隐藏 / 显示应用） =================
@@ -3196,7 +3216,7 @@ const app = createApp({
       parseSeasonInfo,
       fetchRelatedSeasons,
       showAppMenu,
-      showAboutModal, appVersion,
+      showAboutModal, appVersion, updateState, updateInfo, updateError, checkForUpdate,
       showShortcutsModal,
       toggleAppMenu,
       closeAppMenu,

@@ -19,12 +19,16 @@ for (const platform of ['darwin', 'win32', 'linux']) test(`desktop lifecycle and
   let starts = 0;
   let lastMenuTemplate = [];
   let openedUrl = null;
+  // 老板键相关 IPC 与全局快捷键 mock：setupDesktopSettingsIpc 在启动时注册 handler
+  const ipcHandlers = new Map();
   const context = { console, process: { platform, env: {} }, __dirname: '/repo/src/electron',
     require(name) {
       if (name === 'electron') return { app, BrowserWindow: Window,
         Menu: { buildFromTemplate(tmpl) { lastMenuTemplate = tmpl; return tmpl; }, setApplicationMenu() {} },
         shell: { openExternal: async (url) => { openedUrl = url; }, openPath: async () => {} },
-        dialog: { showErrorBox() {}, showMessageBox: async () => ({ response: 0 }) } };
+        dialog: { showErrorBox() {}, showMessageBox: async () => ({ response: 0 }) },
+        ipcMain: { handle: (channel, fn) => { ipcHandlers.set(channel, fn); } },
+        globalShortcut: { register: () => true, unregister() {}, unregisterAll() {} } };
       if (name === '../server/index.js') return { startServer: async () => { starts++; return { server: { close() {} }, port: 8899 }; } };
       if (name === '../server/services/logger') return require('../../src/server/services/logger');
       return require(name);

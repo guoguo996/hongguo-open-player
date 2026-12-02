@@ -24,7 +24,9 @@ test('concurrent registration retries share one payload and cache success', asyn
 });
 
 test('an exhausted registration can recover without a new identity or payload', async () => {
-  const getDevice = createPlaybackDeviceRegistrar();
+  // fallback: false 关闭降级保底（node --test 不会自动设置 NODE_ENV=test，
+  // 不关闭时注册失败会静默降级到基准设备，无法验证重试耗尽后的错误语义）
+  const getDevice = createPlaybackDeviceRegistrar({ fallback: false });
   const bodies = [];
   const request = async (_, options) => {
     bodies.push(options.data);
@@ -40,7 +42,7 @@ test('an exhausted registration can recover without a new identity or payload', 
 test('registration never retries explicit business or security rejection', async () => {
   for (const result of [{ code: 1 }, Object.assign(new Error('blocked'), { code: 'SECURITY_BLOCKED' })]) {
     let calls = 0;
-    await assert.rejects(createPlaybackDeviceRegistrar()(async () => {
+    await assert.rejects(createPlaybackDeviceRegistrar({ fallback: false })(async () => {
       calls++;
       if (result instanceof Error) throw result;
       return result;
