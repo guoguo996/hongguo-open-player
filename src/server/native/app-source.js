@@ -1034,8 +1034,6 @@ async function fetchAppPlayUrl(vid, options = {}) {
 }
 
 // 分集互动统计（点赞/评论数按集返回，与红果 App 右侧互动栏一致）
-const SOCIAL_API = 'https://reading.snssdk.com/novel/player/multi_video_detail/preload/v1';
-const SOCIAL_API_FALLBACK = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_detail/preload/v1';
 const SOCIAL_CACHE_TTL_MS = 3 * 60 * 1000;
 const socialCache = new Map();
 
@@ -1120,30 +1118,36 @@ async function fetchSeriesEpisodeSocial(seriesId, callerSignal) {
     const deadline = Date.now() + 12000;
     const timeoutSignal = AbortSignal.timeout(12000);
     const signal = callerSignal ? AbortSignal.any([timeoutSignal, callerSignal]) : timeoutSignal;
+    const device = await getPlaybackDevice(requestJson, signal);
+    // multi_video_detail/preload 通道已被上游空响应封锁，改用详情接口 video_detail/v1：
+    // 同一份响应里带整剧 followed_cnt/has_digg/followed 与每集 digged_count/comment_count/user_digg。
     const payload = JSON.stringify({
-        biz_param: { detail_page_version: 0, device_level: 1, disable_digg_stat: false, disable_video_relate_book: false, need_all_video_definition: true, need_mp4_align: false, use_os_player: false, use_server_dns: false, video_platform: 1024 },
         series_id: sid,
-        dr_scene: 'preload',
+        biz_param: {
+            caller_scene: 'single_col',
+            detail_page_version: 0,
+            from_video_id: '',
+            need_all_video_definition: false,
+            need_mp4_align: false,
+            source: 4,
+            video_id_type: 1,
+        },
     });
-    const playbackId = crypto.randomUUID();
-    const execRequestJson = (url, requestOptions, ...args) => requestJson(url,
-        { ...requestOptions, diagnostics: { playback_id: playbackId } }, ...args);
-    const device = await getPlaybackDevice(execRequestJson, signal);
-
-    let response = null;
-    let lastError = null;
-    for (const apiBase of [SOCIAL_API, SOCIAL_API_FALLBACK]) {
-        try {
-            const signed = playbackRequest(payload, device, apiBase);
-            response = await execRequestJson(signed.url, { method: 'POST', headers: signed.headers, data: signed.body }, deadline, signal);
-            if (response?.data?.[sid]?.video_data) break;
-        } catch (error) {
-            lastError = error;
-            response = null;
-        }
+    const req = playbackRequest(payload, device, VIDEO_DETAIL_API);
+    const response = await requestJson(req.url, {
+        method: 'POST',
+        headers: req.headers,
+        data: req.body,
+        maxContentLength: 8 * 1024 * 1024,
+        jsonGuardKeys: ['series_id', 'vid'],
+    }, deadline, signal);
+    if (!response || Number(response.code) !== 0) {
+        throw Object.assign(new Error('App 互动详情接口拒绝请求'), { code: 'BUSINESS_REJECTED' });
     }
-    const videoData = response?.data?.[sid]?.video_data;
-    if (!videoData) throw lastError || Object.assign(new Error('分集互动接口未返回数据'), { code: 'MISSING_SOCIAL' });
+    const videoData = response.data?.video_data;
+    if (!videoData || String(videoData.series_id || '') !== sid) {
+        throw Object.assign(new Error('分集互动接口未返回数据'), { code: 'MISSING_SOCIAL' });
+    }
 
     const episodes = new Map();
     for (const item of Array.isArray(videoData.video_list) ? videoData.video_list : []) {
