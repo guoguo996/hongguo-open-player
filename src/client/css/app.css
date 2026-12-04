@@ -1367,9 +1367,9 @@ html.platform-mac .app-header {
 /* 分组标签 */
 .episode-group-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 14px 0 10px 0;
-  overflow-x: auto;
 }
 
 .group-tab-item {
