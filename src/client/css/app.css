@@ -1376,9 +1376,12 @@ html.platform-mac .app-header {
   background-color: var(--bg-card);
   border: 1px solid var(--border-color);
   color: var(--text-sub);
-  padding: 4px 10px;
+  width: calc((100% - 24px) / 5);
+  box-sizing: border-box;
+  padding: 4px 0;
   border-radius: 4px;
   font-size: 12px;
+  text-align: center;
   cursor: pointer;
   white-space: nowrap;
   transition: all 0.2s;
