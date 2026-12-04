@@ -270,10 +270,11 @@ function medusaV5(queryString, body, ts, values) {
         [9,0x040a0300,'sint'],[10,flags,'bytes'],[12,ts,'sint'],[13,f13,'bytes'],
         [14,query.subarray(0,6),'bytes'],
         [15,proto([[1,1,'sint'],[2,1,'sint'],[3,1,'sint'],[5,1,'sint']]),'message'],
-        // field21：成功样本（7.4.5.32 App/SDK）的 wire 值为 624（zigzag 有符号 312）。
-        // 2026-11-23 hongguoTV PR #107 同请求 A/B：仅把该字段换成 377 即 200/0B，
-        // 换回 312 即恢复模型。内部 SDK 语义未知，非设备/会话值。
-        [17,ts,'sint'],[20,'none'],[21,312,'sint'],[23,env,'message'],
+        // field21：7.4.7.32 实际网络请求的 wire 值为 738（zigzag 有符号 369）。
+        // 2026-12-03 N3urda/hongguoTV 0.16.30（PR #183）：直接调 SDK 仍发出 312，
+        // 但该请求被 200/0B 拒绝；单独替换 wire 字段即可复现差异（issue #179）。
+        // 内部 SDK 语义未知，非设备/会话值。
+        [17,ts,'sint'],[20,'none'],[21,369,'sint'],[23,env,'message'],
         [24,'{"cmr":16777216,"cmr2":16777216,"un_h":11,"vpn":0,"kd":0,"dyn":"","do":1,"tk":true}'],
     ]);
     const nonce = rand();
