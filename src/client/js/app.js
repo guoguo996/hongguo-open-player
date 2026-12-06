@@ -1449,7 +1449,7 @@ const app = createApp({
     }
 
     // 当前选集分组
-    const currentGroup = ref({ start: 1, end: 30 });
+    const currentGroup = ref({ start: 1, end: 60 });
     const streamRefreshTick = ref(0);
     let bytevc2Session = null;
     let bytevc2Fallback = null;
@@ -1512,12 +1512,12 @@ const app = createApp({
       return Math.min(100, (currentTime.value / duration.value) * 100);
     });
 
-    // 分集按 30 集一组分组
+    // 分集分组：网格 5 列 × 最多 12 行，每组最多 60 集
     const episodeGroups = computed(() => {
       const total = activeEpisodes.value.length;
       if (total === 0) return [];
       const groups = [];
-      const size = 80;
+      const size = 60;
       for (let i = 1; i <= total; i += size) {
         groups.push({
           start: i,
@@ -2321,7 +2321,7 @@ const app = createApp({
 
         // 计算初始选集分组
         const groups = episodeGroups.value;
-        currentGroup.value = groups[0] || { start: 1, end: 80 };
+        currentGroup.value = groups[0] || { start: 1, end: 60 };
 
         // 默认恢复上次观看进度或第一集；外部指定了目标集时以外部为准
         const optionIndex = Number(options.episodeIndex) || 0;

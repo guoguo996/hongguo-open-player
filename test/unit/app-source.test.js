@@ -107,7 +107,7 @@ test('fetchAppPlayUrl batches nextVids and caches returned models in entryCache'
     assert.ok(options.headers['x-medusa']);
     assert.equal(options.headers['x-ss-stub'], createHash('md5').update(options.data).digest('hex').toUpperCase());
     assert.equal(new URL(url).searchParams.get('aid'), '8662');
-    assert.equal(new URL(url).searchParams.get('version_name'), '7.4.5.32');
+    assert.equal(new URL(url).searchParams.get('version_name'), '7.4.7.32');
     assert.equal(new URL(url).searchParams.get('device_type'), '25053RT47C');
     assert.equal(new URL(url).searchParams.has('ts'), false);
     assert.ok(options.headers['User-Agent'].startsWith('okhttp/'), 'preload 通道使用 okhttp UA（jackotom 8.2 同款画像）');
@@ -126,7 +126,12 @@ test('fetchAppPlayUrl batches nextVids and caches returned models in entryCache'
     const play1 = await appSource.fetchAppPlayUrl('10001', { nextVids: ['10002', '10003', '10004', '10005'] });
     assert.equal(play1.url, 'https://qznovelvod.com/video_10001.mp4');
     assert.equal(requests.length, 1);
-    assert.deepEqual(requests[0].body.mixed_video_id_map['1004'], ['10001', '10002', '10003', '10004']);
+    // 0.16.30 单集通道：flat payload（video_id 直取，无 mixed_video_id_map 批量）。
+    assert.equal(requests[0].body.video_id, '10001');
+    assert.equal(requests[0].body.video_id_type, 0);
+    assert.equal(requests[0].body.device_level, 4);
+    assert.equal(requests[0].body.source, 4);
+    assert.equal(requests[0].body.mixed_video_id_map, undefined);
 
     // Calling for 10002 should hit entryCache directly without network request
     const play2 = await appSource.fetchAppPlayUrl('10002');
@@ -180,7 +185,7 @@ test('fetchAppPlayUrl retries on EMPTY_RESPONSE from upstream API', async () => 
 });
 
 
-test('fetchAppPlayUrl falls back across multi_video_model clusters before falling back to shortplay channel with same device', async () => {
+test('fetchAppPlayUrl falls back across single/multi_video_model clusters before falling back to shortplay channel with same device', async () => {
   const originalRequest = appSource.requestJson;
   appSource.clearEntryCache();
   const urls = [];
@@ -190,8 +195,8 @@ test('fetchAppPlayUrl falls back across multi_video_model clusters before fallin
       return { code: 0, device_id_str: '999', install_id_str: '888' };
     }
     urls.push(url);
-    if (urls.length <= 5) {
-      // All multi_video_model clusters fail with EMPTY_RESPONSE for device 999
+    if (urls.length <= 9) {
+      // All single/multi_video_model clusters fail with EMPTY_RESPONSE for device 999
       throw Object.assign(new Error('App upstream returned empty response'), { code: 'EMPTY_RESPONSE' });
     }
     // Succeeded on shortplay fallback with the same registered device
@@ -206,14 +211,19 @@ test('fetchAppPlayUrl falls back across multi_video_model clusters before fallin
   try {
     const play = await appSource.fetchAppPlayUrl('20002');
     assert.equal(play.url, 'https://qznovelvod.com/video_20002.mp4');
-    assert.equal(urls.length, 6);
-    assert.ok(urls[0].includes('reading.snssdk.com'));
-    assert.ok(urls[1].includes('api5-normal-sinfonlinea.fqnovel.com'));
-    assert.ok(urls[2].includes('api5-normal-lq.fqnovel.com'));
-    assert.ok(urls[3].includes('is.snssdk.com'));
-    assert.ok(urls[4].includes('api5-normal-hl.fqnovel.com'));
-    assert.ok(urls[5].includes('api3-normal-sinfonlinea.fqnovel.com/novel/player/video_model/v1/'));
-    assert.ok(urls[5].includes('device_id=999'), 'Fallback request should use the same active device');
+    assert.equal(urls.length, 10);
+    // 单集通道（0.16.30 画像）在前，随后旧批量通道，最后短剧通道。
+    assert.ok(urls[0].includes('reading.snssdk.com/novel/player/video_model/v1/'));
+    assert.ok(urls[1].includes('api5-normal-sinfonlineb.fqnovel.com/novel/player/video_model/v1/'));
+    assert.ok(urls[2].includes('api5-normal-hl.fqnovel.com/novel/player/video_model/v1/'));
+    assert.ok(urls[3].includes('api5-normal-lf.fqnovel.com/novel/player/video_model/v1/'));
+    assert.ok(urls[4].includes('reading.snssdk.com/novel/player/multi_video_model/preload/v1'));
+    assert.ok(urls[5].includes('api5-normal-sinfonlinea.fqnovel.com/novel/player/multi_video_model/player/v1'));
+    assert.ok(urls[6].includes('api5-normal-lq.fqnovel.com/novel/player/multi_video_model/player/v1'));
+    assert.ok(urls[7].includes('is.snssdk.com/novel/player/multi_video_model/player/v1'));
+    assert.ok(urls[8].includes('api5-normal-hl.fqnovel.com/novel/player/multi_video_model/player/v1'));
+    assert.ok(urls[9].includes('api3-normal-sinfonlinea.fqnovel.com/novel/player/video_model/v1/'));
+    assert.ok(urls[9].includes('device_id=999'), 'Fallback request should use the same active device');
   } finally {
     appSource.requestJson = originalRequest;
     appSource.clearEntryCache();
@@ -364,8 +374,9 @@ test('fetchAppPlayUrl remembers working cluster per device and falls back across
   try {
     const first = await appSource.fetchAppPlayUrl('40003');
     assert.equal(first.url, 'https://qznovelvod.com/video_40003.mp4');
-    assert.equal(urls.length, 3);
-    assert.ok(urls[2].includes('api5-normal-lq.fqnovel.com'));
+    // 单集通道 4 条线路先试，旧批量通道第 3 条（api5-normal-lq）成功。
+    assert.equal(urls.length, 7);
+    assert.ok(urls[6].includes('api5-normal-lq.fqnovel.com'));
 
     // Next episode for same device should prioritize the sticky working cluster first
     urls.length = 0;
@@ -399,9 +410,10 @@ test('fetchAppPlayUrl retries across alternative shortplay cluster hosts when pr
   try {
     const play = await appSource.fetchAppPlayUrl('40005');
     assert.equal(play.url, 'https://qznovelvod.com/video_40005.mp4');
-    assert.equal(urls.length, 7);
-    assert.ok(urls[5].includes('api3-normal-sinfonlinea.fqnovel.com/novel/player/video_model/v1/'));
-    assert.ok(urls[6].includes('api5-normal-lq.fqnovel.com/novel/player/video_model/v1/'));
+    // 单集 4 条 + 旧批量 5 条全部空响应，短剧通道第 2 条（api5-normal-lq）成功。
+    assert.equal(urls.length, 11);
+    assert.ok(urls[9].includes('api3-normal-sinfonlinea.fqnovel.com/novel/player/video_model/v1/'));
+    assert.ok(urls[10].includes('api5-normal-lq.fqnovel.com/novel/player/video_model/v1/'));
   } finally {
     appSource.requestJson = originalRequest;
     appSource.clearEntryCache();
@@ -458,8 +470,9 @@ test('fetchAppPlayUrl retries once after brief sync delay when a freshly registe
       return { code: 0, device_id_str: '999001', install_id_str: '888001' };
     }
     playCalls++;
-    // First 8 calls cover 5 multi_video_model + 3 shortplay; the 9th is the video_tab GET fallback
-    if (playCalls <= 8) {
+    // 首轮全链 15 步（4 单集 + 5 旧批量 + 3 短剧 + 3 video_tab）；随后新设备
+    // 同步重试段（4 单集 + 2 批量 + 2 短剧 + 3 目录）第 16 次成功。
+    if (playCalls <= 15) {
       throw Object.assign(new Error('App upstream returned empty response'), { code: 'EMPTY_RESPONSE' });
     }
     return { code: 0, data: { '40007': mockEntry('40007') } };
@@ -468,7 +481,7 @@ test('fetchAppPlayUrl retries once after brief sync delay when a freshly registe
   try {
     const play = await appSource.fetchAppPlayUrl('40007');
     assert.equal(play.url, 'https://qznovelvod.com/video_40007.mp4');
-    assert.equal(playCalls, 9);
+    assert.equal(playCalls, 16);
   } finally {
     appSource.requestJson = originalRequest;
     appSource.clearEntryCache();

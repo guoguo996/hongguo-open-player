@@ -18,9 +18,16 @@ const { isValidVid } = require('./vid-format');
 const localId = () => String(1000000000000000n + BigInt('0x' + crypto.randomBytes(6).toString('hex')));
 const PROCESS_NONCE = crypto.randomBytes(18).toString('base64url');
 const PROCESS_STARTED = Date.now();
-// v5 取流主通道：2026-11-23 hongguoTV PR #107 验证的 7.4.5.32 请求画像
-// —— preload/v1 端点 + 74532 全参数 + device_level 2 + dr_scene preload。
-// field21=312（见 v5-sign.js）与该画像共同构成实测恢复组合。
+// v5 取流主通道：2026-12-03 N3urda/hongguoTV 0.16.30（PR #183）验证的 7.4.7.32
+// 请求画像 —— 单集 video_model/v1/ 端点（注意尾斜杠）+ 74732 全参数 + field21=369
+// + 信封 flags 全零。旧 multi_video_model 批量通道（74532/312）被上游 200/0B 封锁，
+// 仅作降级保留。
+const VIDEO_MODEL_APIS = [
+    'https://reading.snssdk.com/novel/player/video_model/v1/',
+    'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_model/v1/',
+    'https://api5-normal-hl.fqnovel.com/novel/player/video_model/v1/',
+    'https://api5-normal-lf.fqnovel.com/novel/player/video_model/v1/',
+];
 const VIDEO_API = 'https://reading.snssdk.com/novel/player/multi_video_model/preload/v1';
 const VIDEO_API_FALLBACK = 'https://api5-normal-sinfonlinea.fqnovel.com/novel/player/multi_video_model/player/v1';
 const VIDEO_APIS = [
@@ -49,13 +56,13 @@ const PLAYBACK_UA = 'com.phoenix.read/74332 (Linux; U; Android 16; zh_CN; 25053R
 // v5 playback uses the official 7.3.9.32 PGT-AN10 profile (see hongguoTV MobilePlayback.kt).
 const V5_PLAYBACK_UA = 'com.phoenix.read/73932 (Linux; U; Android 12; zh_CN_#Hans; PGT-AN10; Build/V417IR;tt-ok/3.12.13.20)';
 // PR #107 成功画像：preload/v1 通道使用 okhttp 默认 UA（jackotom/hongguo-drama 8.2
-// 实测有效的同款画像：field21=312 + device_level 2 + 74532 全参数 + okhttp UA）。
+// 实测有效的同款画像：okhttp UA + currentApp 全参数 + okhttp UA）。
 const V5_PRELOAD_UA = 'okhttp/4.12.0';
-// 7.4.5.32 App 请求画像（PR #107 验证组合）。键序与上游 linkedMap 一致，
+// 7.4.7.32 App 请求画像（0.16.30/PR #183 验证组合）。键序与上游 linkedMap 一致，
 // medusa 对最终 query 串签名，顺序不可乱。
 const V5_PLAYBACK_QUERY = {
-    aid: '8662', app_name: 'novelread', version_code: '74532', version_name: '7.4.5.32',
-    update_version_code: '74532', manifest_version_code: '74532', os: 'android', ssmix: 'a',
+    aid: '8662', app_name: 'novelread', version_code: '74732', version_name: '7.4.7.32',
+    update_version_code: '74732', manifest_version_code: '74732', os: 'android', ssmix: 'a',
     channel: 'update_64', device_platform: 'android', device_type: '25053RT47C',
     device_brand: 'Redmi', os_version: '16', os_api: '36', ac: 'wifi', language: 'zh',
     host_abi: 'arm64-v8a',
@@ -199,6 +206,31 @@ function playbackRequest(payload, identity, apiBase = VIDEO_API) {
     };
     // The transport supplies cookies scoped to the destination from the active session.
     return { url, body, headers };
+}
+
+// 0.16.30 单集播放请求（PR #183）：flat payload（无 mixed_video_id_map），
+// 请求体必须 gzip 压缩并带 Content-Encoding: gzip（非 gzip 的 video_model 请求
+// 会被单独拒绝），device_level 4 + source 4。
+function singleVideoRequest(vid, identity, apiBase = VIDEO_MODEL_APIS[0]) {
+    const { device_id, iid, cdid } = identity || {};
+    const values = {
+        ...V5_PLAYBACK_QUERY,
+        iid: iid || '', cdid: cdid || '', device_id: device_id || '',
+    };
+    const body = gzipSync(Buffer.from(JSON.stringify({
+        video_id: String(vid), video_id_type: 0, device_level: 4,
+        need_all_video_definition: true, need_mp4_align: false,
+        use_os_player: false, video_platform: 1024, source: 4, from_video_id: '',
+    })));
+    const { url, headers: signedHeaders } = signPlaybackV5(apiBase, values, body);
+    return {
+        url, body,
+        headers: {
+            'User-Agent': V5_PRELOAD_UA, Accept: 'application/json',
+            'Content-Encoding': 'gzip',
+            ...signedHeaders,
+        },
+    };
 }
 
 // GET video_tab 降级：同一注册设备身份 + 同一 v5 签名器（body=null，签名器的
@@ -792,19 +824,29 @@ function setPreferredRoute(devKey, kind, apiBase) {
 
 function buildPlaybackSteps(devKey) {
     const tabSteps = TAB_APIS.map(apiBase => ({ kind: 'tab', apiBase }));
+    const singleSteps = VIDEO_MODEL_APIS.map(apiBase => ({ kind: 'single', apiBase }));
+    const multiSteps = VIDEO_APIS.map(apiBase => ({ kind: 'multi', apiBase }));
     const pref = getPreferredRoute(devKey);
     if (pref?.kind === 'tab' && TAB_APIS.includes(pref.apiBase)) {
         return [{ kind: 'tab', apiBase: pref.apiBase }, ...tabSteps.filter(s => s.apiBase !== pref.apiBase)];
     }
     if (pref?.kind === 'shortplay') {
         const restShortplay = SHORTPLAY_APIS.filter(api => api !== pref.apiBase).map(apiBase => ({ kind: 'shortplay', apiBase }));
-        const multiSteps = VIDEO_APIS.map(apiBase => ({ kind: 'multi', apiBase }));
-        return [{ kind: 'shortplay', apiBase: pref.apiBase }, ...multiSteps, ...restShortplay, ...tabSteps];
+        return [{ kind: 'shortplay', apiBase: pref.apiBase }, ...singleSteps, ...multiSteps, ...restShortplay, ...tabSteps];
+    }
+    if (pref?.kind === 'single' && VIDEO_MODEL_APIS.includes(pref.apiBase)) {
+        const orderedSingle = [pref.apiBase, ...VIDEO_MODEL_APIS.filter(api => api !== pref.apiBase)];
+        return [...orderedSingle.map(apiBase => ({ kind: 'single', apiBase })), ...multiSteps, ...SHORTPLAY_APIS.map(apiBase => ({ kind: 'shortplay', apiBase })), ...tabSteps];
     }
     const orderedMulti = pref?.kind === 'multi' && VIDEO_APIS.includes(pref.apiBase)
         ? [pref.apiBase, ...VIDEO_APIS.filter(api => api !== pref.apiBase)]
         : VIDEO_APIS;
+    if (pref?.kind === 'multi') {
+        // 设备已粘住旧批量通道时保持其优先级，避免每次播放都先撞一遍单集通道。
+        return [...orderedMulti.map(apiBase => ({ kind: 'multi', apiBase })), ...singleSteps, ...SHORTPLAY_APIS.map(apiBase => ({ kind: 'shortplay', apiBase })), ...tabSteps];
+    }
     return [
+        ...singleSteps,
         ...orderedMulti.map(apiBase => ({ kind: 'multi', apiBase })),
         ...SHORTPLAY_APIS.map(apiBase => ({ kind: 'shortplay', apiBase })),
         ...tabSteps,
@@ -840,6 +882,29 @@ async function runPlaybackSteps(steps, vid, payload, device, execRequestJson, de
         if (deadline - Date.now() <= 0) break;
 
         try {
+            if (step.kind === 'single') {
+                const signed = singleVideoRequest(vid, device, step.apiBase);
+                const resp = await execRequestJson(signed.url, { method: 'POST', headers: signed.headers, data: signed.body }, deadline, signal);
+                if (Number(resp?.Code || resp?.code || 0) !== 0) {
+                    throw Object.assign(new Error('App 接口暂未提供本集播放信息'), { code: 'BUSINESS_REJECTED' });
+                }
+                cacheResponseEntries(resp);
+                // 单集响应解析：data.video_model 直取（7.4.7.32 实测形状），兼容
+                // data['1004'][vid] 与 data[vid] 两种批量形状。
+                const direct = resp?.data?.video_model;
+                const entry = direct
+                    ? { video_model: direct }
+                    : resp?.data?.['1004']?.[vid] || resp?.data?.[vid];
+                const model = typeof entry?.video_model === 'string' ? jsonBody(entry.video_model) : entry?.video_model;
+                if (!entry || !model || !Array.isArray(model.video_list) || model.video_list.length === 0) {
+                    throw Object.assign(new Error('单集播放接口未返回本集模型'), { code: 'EMPTY_RESPONSE' });
+                }
+                const normalized = { code: 0, data: { [vid]: entry } };
+                cacheResponseEntries(normalized);
+                setPreferredRoute(devKey, 'single', step.apiBase);
+                return { response: normalized, allEmpty: false };
+            }
+
             if (step.kind === 'multi') {
                 const signed = playbackRequest(payload, device, step.apiBase);
                 const resp = await execRequestJson(signed.url, { method: 'POST', headers: signed.headers, data: signed.body }, deadline, signal);
@@ -957,6 +1022,7 @@ async function resolveUpstreamEntry(vid, batch, refresh, callerSignal) {
             logger.info('AppSource', `新设备刚完成注册可能仍在跨集群同步中，等待 ${FRESH_DEVICE_RETRY_DELAY_MS}ms 后重试播放通道...`);
             await sleepWithSignal(FRESH_DEVICE_RETRY_DELAY_MS, internalSignal);
             const retrySteps = [
+                ...VIDEO_MODEL_APIS.map(apiBase => ({ kind: 'single', apiBase })),
                 { kind: 'multi', apiBase: VIDEO_API },
                 { kind: 'multi', apiBase: 'https://api5-normal-lq.fqnovel.com/novel/player/multi_video_model/player/v1' },
                 { kind: 'shortplay', apiBase: SHORTPLAY_API },
