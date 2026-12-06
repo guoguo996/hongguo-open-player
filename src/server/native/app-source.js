@@ -1037,44 +1037,53 @@ async function fetchAppPlayUrl(vid, options = {}) {
 const SOCIAL_CACHE_TTL_MS = 3 * 60 * 1000;
 const socialCache = new Map();
 
-// App 详情取全集目录：video_detail/v1 端点（与取流同款 v5 签名 + 注册设备身份）。
-// 旧静态头 multi_video_detail/preload 通道已被上游空响应封锁，且官网匿名预览只回
-// 前几集——本通道与合集接口（hongguo-creator-album）构成全集恢复链路。
+// App 详情取全集目录：multi_video_detail/v1 端点（与取流同款 v5 签名 + 注册设备身份）。
+// 2026-12-06 起 video_detail/v1 对匿名设备一律拒绝（business_code 110001，全新注册设备
+// 首请求即拒），multi_video_detail/preload 亦为空响应；实测 multi_video_detail/v1 仍
+// 正常返回全集列表 + 整剧互动统计（followed_cnt/has_digg）+ 每集点赞评论。
 // 解析与校验逻辑借鉴 jackotom/hongguo-drama 8.5（GPL-3.0）。
-const VIDEO_DETAIL_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_detail/v1/';
-async function fetchAppEpisodeList(seriesId, options = {}) {
+const MULTI_VIDEO_DETAIL_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_detail/v1';
+async function fetchMultiVideoDetail(seriesId, deadline, signal, options = {}) {
     const sid = String(seriesId || '');
     if (!/^\d{1,30}$/.test(sid)) throw Object.assign(new Error('红果剧集编号无效'), { code: 'INVALID_OPTIONS' });
-    const deadline = Number(options.deadline) || Date.now() + 9000;
-    if (deadline <= Date.now()) throw Object.assign(new Error('App 详情请求超时'), { code: 'ETIMEDOUT' });
-    const identity = await getPlaybackDevice(requestJson, options.signal);
+    const identity = await getPlaybackDevice(requestJson, signal);
     const payload = JSON.stringify({
-        series_id: sid,
         biz_param: {
-            caller_scene: 'single_col',
             detail_page_version: 0,
-            from_video_id: '',
-            need_all_video_definition: false,
+            device_level: 1,
+            disable_digg_stat: false,
+            need_all_video_definition: true,
             need_mp4_align: false,
-            source: 4,
-            video_id_type: 1,
+            use_os_player: false,
+            video_platform: 1024,
         },
+        series_id: sid,
+        dr_scene: options.drScene || 'detail',
     });
-    const req = playbackRequest(payload, identity, VIDEO_DETAIL_API);
+    const req = playbackRequest(payload, identity, MULTI_VIDEO_DETAIL_API);
     const response = await requestJson(req.url, {
         method: 'POST',
         headers: req.headers,
         data: req.body,
         maxContentLength: 8 * 1024 * 1024,
         jsonGuardKeys: ['series_id', 'vid'],
-    }, deadline, options.signal);
+    }, deadline, signal);
     if (!response || Number(response.code) !== 0) {
         throw Object.assign(new Error('App 详情接口拒绝请求'), { code: 'BUSINESS_REJECTED' });
     }
-    const vd = response.data?.video_data;
+    const vd = response.data?.[sid]?.video_data;
     if (!vd || String(vd.series_id || '') !== sid) {
         throw Object.assign(new Error('App 详情返回的剧集与请求不一致'), { code: 'INVALID_RESPONSE' });
     }
+    return vd;
+}
+
+async function fetchAppEpisodeList(seriesId, options = {}) {
+    const sid = String(seriesId || '');
+    if (!/^\d{1,30}$/.test(sid)) throw Object.assign(new Error('红果剧集编号无效'), { code: 'INVALID_OPTIONS' });
+    const deadline = Number(options.deadline) || Date.now() + 9000;
+    if (deadline <= Date.now()) throw Object.assign(new Error('App 详情请求超时'), { code: 'ETIMEDOUT' });
+    const vd = await fetchMultiVideoDetail(sid, deadline, options.signal);
     const rows = Array.isArray(vd.video_list) ? vd.video_list : [];
     if (!rows.length) throw Object.assign(new Error('App 详情分集列表为空'), { code: 'INVALID_RESPONSE' });
     const seriesTitle = typeof vd.series_title === 'string' && vd.series_title ? vd.series_title : '未命名短剧';
@@ -1118,36 +1127,10 @@ async function fetchSeriesEpisodeSocial(seriesId, callerSignal) {
     const deadline = Date.now() + 12000;
     const timeoutSignal = AbortSignal.timeout(12000);
     const signal = callerSignal ? AbortSignal.any([timeoutSignal, callerSignal]) : timeoutSignal;
-    const device = await getPlaybackDevice(requestJson, signal);
-    // multi_video_detail/preload 通道已被上游空响应封锁，改用详情接口 video_detail/v1：
-    // 同一份响应里带整剧 followed_cnt/has_digg/followed 与每集 digged_count/comment_count/user_digg。
-    const payload = JSON.stringify({
-        series_id: sid,
-        biz_param: {
-            caller_scene: 'single_col',
-            detail_page_version: 0,
-            from_video_id: '',
-            need_all_video_definition: false,
-            need_mp4_align: false,
-            source: 4,
-            video_id_type: 1,
-        },
-    });
-    const req = playbackRequest(payload, device, VIDEO_DETAIL_API);
-    const response = await requestJson(req.url, {
-        method: 'POST',
-        headers: req.headers,
-        data: req.body,
-        maxContentLength: 8 * 1024 * 1024,
-        jsonGuardKeys: ['series_id', 'vid'],
-    }, deadline, signal);
-    if (!response || Number(response.code) !== 0) {
-        throw Object.assign(new Error('App 互动详情接口拒绝请求'), { code: 'BUSINESS_REJECTED' });
-    }
-    const videoData = response.data?.video_data;
-    if (!videoData || String(videoData.series_id || '') !== sid) {
-        throw Object.assign(new Error('分集互动接口未返回数据'), { code: 'MISSING_SOCIAL' });
-    }
+    // multi_video_detail/preload 空响应、video_detail/v1 拒绝（110001）后，
+    // 互动统计随 multi_video_detail/v1 详情响应下发：整剧 followed_cnt/has_digg/followed
+    // 与每集 digged_count/comment_count/user_digg 在同一份 video_data 里。
+    const videoData = await fetchMultiVideoDetail(sid, deadline, signal);
 
     const episodes = new Map();
     for (const item of Array.isArray(videoData.video_list) ? videoData.video_list : []) {
