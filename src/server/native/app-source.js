@@ -355,11 +355,28 @@ function getActiveMetadataDevice() {
     }
     return metadataDevice;
 }
-function signedMetadataRequest(apiPath, values = {}, payload = null) {
+function signedMetadataRequest(apiPath, values = {}, payload = null, identity = null) {
     if (!['/reading/distribution/category/landpage/v/', '/reading/bookapi/bookmall/cell/change/v', '/reading/bookapi/bookmall/cell/change/v1/', '/reading/bookapi/bookmall/tab/v1/', '/reading/user/celebrity/homepage/v1/', '/reading/user/celebrity/works/v1/', '/novel/player/album_detail/v1/'].includes(apiPath)) {
         throw new Error('不支持的 App 目录接口');
     }
-    const targetDevice = getActiveMetadataDevice();
+    let targetDevice = getActiveMetadataDevice();
+    if (identity) {
+        if (![identity.device_id, identity.iid].every(value => typeof value === 'string' && /^\d{1,30}$/.test(value) && /[1-9]/.test(value))
+            || typeof identity.cdid !== 'string' || !/^[a-f0-9-]{36}$/i.test(identity.cdid)) {
+            throw Object.assign(new Error('App 目录设备身份无效'), { code: 'APP_INPUT' });
+        }
+        targetDevice = {
+            ...DEVICE,
+            version_code: '73532',
+            version_name: '7.3.5.32',
+            manifest_version_code: '73532',
+            update_version_code: '73532',
+            pv_player: '73532',
+            iid: identity.iid,
+            device_id: identity.device_id,
+            cdid: identity.cdid,
+        };
+    }
     const body = payload === null ? null : Buffer.from(JSON.stringify(payload));
     const khronos = Math.floor(Date.now() / 1000), ticketBase = Date.now();
     let query, url, requestTicket;

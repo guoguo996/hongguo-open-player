@@ -4,8 +4,10 @@ const hgSearch = require('../native/hongguo-search');
 const hgAppSearch = require('../native/hongguo-app-search');
 const hgCatalog = require('../native/hongguo-app-catalog');
 const hgRecommend = require('../native/hongguo-recommend');
+const account = require('../native/account');
 const appSource = require('../native/app-source');
 const playSource = require('../native/play-source');
+const storeService = require('./storeService');
 const logger = require('./logger');
 
 class DramaService {
@@ -106,7 +108,14 @@ class DramaService {
    * 首页推荐：每次返回一部未看过的推荐剧（App 首页单列推荐流）
    */
   async recommendNext() {
-    return hgRecommend.nextRecommend();
+    const accountService = account.getAccountService();
+    const status = accountService.status();
+    const options = { store: storeService, catalog: hgCatalog, profileKey: 'anonymous' };
+    if (status.logged_in) {
+      options.profileKey = `account:${status.user?.user_id || 'session'}`;
+      options.fetchFeed = (apiPath, values) => accountService.recommendFeed(apiPath, values);
+    }
+    return hgRecommend.nextRecommend(options);
   }
 
   /**

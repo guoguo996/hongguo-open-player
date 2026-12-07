@@ -10,7 +10,7 @@ const { gunzipSync } = require('node:zlib');
 const {
   createAccountService, CookieJar, parseApiJson, toMs, safeMessage, isWebHost, normalizeCover,
 } = require('../../src/server/native/account');
-const { signedAccountRequest } = require('../../src/server/native/app-source');
+const { signedAccountRequest, signedMetadataRequest } = require('../../src/server/native/app-source');
 
 const IDENTITY = {
   device_id: '7398123456789012345',
@@ -134,6 +134,15 @@ test('signedAccountRequest 拒绝白名单外路径与无效身份', () => {
   assert.throws(() => signedAccountRequest('/reading/evil/v1/', {}, IDENTITY));
   assert.throws(() => signedAccountRequest('/reading/user/info/v1/', {}, { device_id: '0', iid: '1', cdid: IDENTITY.cdid }));
   assert.throws(() => signedAccountRequest('/reading/user/info/v1/', {}, { ...IDENTITY, cdid: 'not-a-uuid' }));
+});
+
+test('signedMetadataRequest 可指定账号设备身份并保留 73532 画像', () => {
+  const signed = signedMetadataRequest('/reading/bookapi/bookmall/tab/v1/', { tab_type: '16' }, null, IDENTITY);
+  assert.ok(signed.url.includes(`device_id=${IDENTITY.device_id}`));
+  assert.ok(signed.url.includes(`iid=${IDENTITY.iid}`));
+  assert.ok(signed.url.includes('version_code=73532'));
+  assert.equal(signed.body, null);
+  assert.throws(() => signedMetadataRequest('/reading/bookapi/bookmall/tab/v1/', {}, null, { ...IDENTITY, cdid: 'bad' }));
 });
 
 // ── 扫码登录流程 ────────────────────────────────────────────────────────────
@@ -284,6 +293,31 @@ test('未登录时记录接口返回 need_login', async () => {
   }
   const reserve = await service.reserve('7412345678901234567');
   assert.equal(reserve.need_login, true);
+  const recommend = await service.recommendFeed('/reading/bookapi/bookmall/tab/v1/', { tab_type: '16' });
+  assert.equal(recommend.need_login, true);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('官方个性化推荐携带登录 Cookie、账号设备身份并保留大整数 ID', async () => {
+  const dir = tmpDir();
+  const calls = [];
+  const raw = '{"code":0,"data":{"tab_item":[{"tab_type":16,"session_id":"sess","cell_data":[{"cell_data":[{"video_data":[{"series_id":7412345678901234567,"series_title":"官方推荐剧"}]}]}]}]}}';
+  const service = loggedInService(dir, {
+    '/reading/bookapi/bookmall/tab/v1/': (url, config) => {
+      calls.push({ url, config });
+      return ok(raw);
+    },
+  });
+  const result = await service.recommendFeed('/reading/bookapi/bookmall/tab/v1/', { tab_type: '16' });
+  assert.equal(result.code, 0);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].url.searchParams.get('tab_type') === '16');
+  assert.ok(calls[0].url.searchParams.get('device_id') === IDENTITY.device_id);
+  assert.match(calls[0].config.headers.Cookie, /sessionid=sess-abc/);
+  assert.match(calls[0].config.headers.Cookie, /install_id=7398123456789012346/);
+  assert.equal(calls[0].config.maxContentLength, 16 * 1024 * 1024);
+  const row = result.data.tab_item[0].cell_data[0].cell_data[0].video_data[0];
+  assert.equal(row.series_id, '7412345678901234567');
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

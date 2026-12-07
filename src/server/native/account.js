@@ -17,7 +17,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const axios = require('axios');
 const logger = require('../services/logger');
-const { signedAccountRequest } = require('./app-source');
+const { signedAccountRequest, signedMetadataRequest } = require('./app-source');
 const { getPlaybackDevice } = require('./playback-device');
 
 const WEB_BASE = 'https://hongguoduanju.com';
@@ -30,6 +30,12 @@ const API_HOST = 'api5-normal-sinfonlinea.fqnovel.com';
 const RELATED_HOSTS = ['api5-normal-sinfonlinec.fqnovel.com', 'api5-normal-hl.fqnovel.com', 'api5-normal-lf.fqnovel.com'];
 const REQUEST_TIMEOUT = 15000;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const RECOMMEND_TIMEOUT_MS = 12000;
+const RECOMMEND_RESPONSE_LIMIT = 16 * 1024 * 1024;
+const RECOMMEND_APIS = new Set([
+  '/reading/bookapi/bookmall/tab/v1/',
+  '/reading/bookapi/bookmall/cell/change/v1/',
+]);
 // 大整数字段（vid/series_id 等 19 位）必须在 JSON.parse 前转为字符串，否则丢精度。
 const BIG_INT_FIELD = /("(?:vid|video_id|item_id|book_id|series_id|group_id|user_id|biz_user_id)"\s*:\s*)(\d{16,})/g;
 
@@ -306,6 +312,48 @@ function createAccountService(options = {}) {
       throw Object.assign(new Error(`账号接口拒绝请求（code=${code}）`), { code: 'BUSINESS_REJECTED', businessCode: code });
     }
     return parsed;
+  }
+
+  // 官方个性化推荐：与匿名推荐共用 bookmall feed，但显式携带登录 Cookie 和账号设备身份。
+  async function recommendFeed(apiPath, values = {}) {
+    restore();
+    if (!jar.hasSession()) return needLogin();
+    if (!RECOMMEND_APIS.has(apiPath)) {
+      throw Object.assign(new Error('不支持的官方推荐接口'), { code: 'APP_INPUT' });
+    }
+    try {
+      const identity = credentials?.device && /^\d{1,30}$/.test(str(credentials.device.device_id))
+        ? credentials.device
+        : await identityProvider();
+      const signed = signedMetadataRequest(apiPath, values, null, identity);
+      const cookieParts = [str(identity.cookie), jar.cookieString()].filter(Boolean);
+      const response = await apiTransport({
+        url: signed.url, method: 'GET',
+        headers: { ...signed.headers, Cookie: cookieParts.join('; ') },
+        timeout: RECOMMEND_TIMEOUT_MS, signal: AbortSignal.timeout(RECOMMEND_TIMEOUT_MS),
+        maxRedirects: 0, responseType: 'text', transformResponse: [data => data],
+        validateStatus: () => true, maxContentLength: RECOMMEND_RESPONSE_LIMIT,
+      });
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        throw Object.assign(new Error('官方推荐接口发生不支持的跳转'), { code: 'SECURITY_BLOCKED' });
+      }
+      if (response.status !== 200) {
+        throw Object.assign(new Error(`官方推荐接口返回 HTTP ${response.status}`), { code: 'INVALID_RESPONSE', status: response.status });
+      }
+      const raw = typeof response.data === 'string' ? response.data : '';
+      if (!raw.trim()) throw Object.assign(new Error('官方推荐接口返回空响应'), { code: 'EMPTY_RESPONSE' });
+      let parsed;
+      try { parsed = parseApiJson(raw); }
+      catch (_) { throw Object.assign(new Error('官方推荐接口返回了非 JSON 内容'), { code: 'INVALID_RESPONSE' }); }
+      const code = Number(parsed?.code ?? parsed?.Code ?? parsed?.status_code ?? 0);
+      if (code !== 0) {
+        throw Object.assign(new Error(`官方推荐接口拒绝请求（code=${code}）`), { code: 'APP_BUSINESS', businessCode: code });
+      }
+      return parsed;
+    } catch (error) {
+      logger.warn('Account', `官方个性化推荐失败: ${safeMessage(error)}`);
+      throw error;
+    }
   }
 
   const needLogin = () => ({ success: false, need_login: true, items: [], notice: '请先扫码登录红果账号', error: '' });
@@ -817,7 +865,7 @@ function createAccountService(options = {}) {
   return {
     startLogin, pollLogin, logout, status, profile, adoptSession,
     history, likes, favorites, reserves, related, reserve, setSocialAction, reportProgress,
-    loggedIn,
+    recommendFeed, loggedIn,
     // 测试与复用需要的内部件
     _jar: jar, _apiRequest: apiRequest, _webJson: webJson,
     mapProgressRow, mapSubscribeItem, extractMultiDetail, normalizeCover,

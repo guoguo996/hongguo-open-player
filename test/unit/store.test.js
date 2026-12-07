@@ -87,6 +87,31 @@ test('search history is bounded, deduplicated, persistent and removable', async 
   assert.throws(() => store.updateSearchHistory('add', '  '));
 });
 
+test('recommend history persists, stays bounded and accepts legacy data without the field', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'player-recommend-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(dir);
+  await store.updateProgress({ series_id: '123', position_sec: 8 });
+  await store.rememberRecommend('111');
+  await store.rememberRecommend('222');
+  await store.rememberRecommend('111');
+  const reloaded = new Store(dir);
+  assert.deepEqual(reloaded.getRecommendSeen(), ['222', '111']);
+  assert.equal(reloaded.getSeriesProgress('123').position_sec, 8);
+  assert.throws(() => reloaded.rememberRecommend('bad'));
+
+  fs.writeFileSync(store.dataFile, JSON.stringify({
+    history: {}, favorites: {}, recommend: { seen: Array.from({ length: 2005 }, (_, i) => String(i + 1)) },
+  }));
+  assert.equal(new Store(dir).getRecommendSeen().length, 2000);
+
+  fs.writeFileSync(store.dataFile, JSON.stringify({ history: {}, favorites: {} }));
+  const legacy = new Store(dir);
+  assert.deepEqual(legacy.getRecommendSeen(), []);
+  await legacy.rememberRecommend('333');
+  assert.deepEqual(new Store(dir).getRecommendSeen(), ['333']);
+});
+
 test('player preferences persist with existing data and reject invalid values', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'player-prefs-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

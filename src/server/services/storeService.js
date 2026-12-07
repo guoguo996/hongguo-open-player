@@ -11,7 +11,8 @@ class StoreService {
       history: Object.create(null), // series_id -> { series_id, series_title, cover, episode_index, vid, position_sec, duration_sec, updated_at }
       searchHistory: [],
       preferences: {},
-      favorites: Object.create(null) // series_id -> { series_id, series_title, cover, updated_at }
+      favorites: Object.create(null), // series_id -> { series_id, series_title, cover, updated_at }
+      recommend: { seen: [] } // 已推荐过的 series_id，跨启动去重
     };
     this.pending = Promise.resolve();
     this.lastLoadedMtime = 0;
@@ -30,6 +31,7 @@ class StoreService {
             favorites: Object.assign(Object.create(null), parsed.favorites),
             searchHistory: Array.isArray(parsed.searchHistory) ? parsed.searchHistory.filter(x => typeof x === 'string').slice(0, 10) : [],
             preferences: this.validPreferences(parsed.preferences),
+            recommend: { seen: this.validRecommendSeen(parsed.recommend?.seen) },
             mtimeMs: stats.mtimeMs
           };
         }
@@ -45,7 +47,7 @@ class StoreService {
       if (stat.mtimeMs !== this.lastLoadedMtime) {
         const disk = this.readDiskState();
         if (disk) {
-          this.state = { history: disk.history, favorites: disk.favorites, searchHistory: disk.searchHistory, preferences: disk.preferences };
+          this.state = { history: disk.history, favorites: disk.favorites, searchHistory: disk.searchHistory, preferences: disk.preferences, recommend: disk.recommend };
           this.lastLoadedMtime = disk.mtimeMs;
           this.loadError = null;
         }
@@ -64,6 +66,7 @@ class StoreService {
         for (const field of ['history', 'favorites']) this.state[field] = Object.assign(Object.create(null), parsed[field]);
         this.state.searchHistory = Array.isArray(parsed.searchHistory) ? parsed.searchHistory.filter(x => typeof x === 'string').slice(0, 10) : [];
         this.state.preferences = this.validPreferences(parsed.preferences);
+        this.state.recommend = { seen: this.validRecommendSeen(parsed.recommend?.seen) };
         this.lastLoadedMtime = stats.mtimeMs;
         this.loadError = null;
         return;
@@ -141,6 +144,11 @@ class StoreService {
     return valid;
   }
 
+  validRecommendSeen(value) {
+    if (!Array.isArray(value)) return [];
+    return [...new Set(value.filter(id => typeof id === 'string' && /^\d{1,30}$/.test(id)))].slice(-2000);
+  }
+
   getPreferences() {
     this.reloadDiskStateIfNeeded();
     return { ...this.state.preferences };
@@ -154,6 +162,21 @@ class StoreService {
     return this.mutate(state => {
       const preferences = { ...state.preferences, ...valid };
       return { state: { ...state, preferences }, result: preferences };
+    });
+  }
+
+  getRecommendSeen() {
+    this.reloadDiskStateIfNeeded();
+    return [...this.state.recommend.seen];
+  }
+
+  rememberRecommend(seriesId) {
+    if (typeof seriesId !== 'string' || !/^\d{1,30}$/.test(seriesId)) {
+      throw Object.assign(new Error('无效的 series_id'), { status: 400 });
+    }
+    return this.mutate(state => {
+      const seen = [...state.recommend.seen.filter(id => id !== seriesId), seriesId].slice(-2000);
+      return { state: { ...state, recommend: { seen } }, result: seen };
     });
   }
 
