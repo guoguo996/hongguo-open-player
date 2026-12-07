@@ -114,8 +114,8 @@
 
 ```bash
 # 1. 克隆仓库
-git clone https://gitee.com/l1184355814/hongguo.git
-cd hongguo
+git clone https://github.com/guoguo996/hongguo-open-player.git
+cd hongguo-open-player
 
 # 2. 安装依赖
 npm install
