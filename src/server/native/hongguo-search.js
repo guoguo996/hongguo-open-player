@@ -78,6 +78,18 @@ function tagsOf(video) {
   return tags;
 }
 
+function socialInfoOf(video) {
+  const rating = Number(video?.rating);
+  const hotText = String(video?.hot_score_data?.text || '').trim();
+  const ratingCount = video?.rating_count ? String(video.rating_count) : '';
+  if ((!Number.isFinite(rating) || rating <= 0) && !hotText) return null;
+  return {
+    rating: Number.isFinite(rating) && rating > 0 ? rating : null,
+    rating_count: ratingCount,
+    hot_text: hotText,
+  };
+}
+
 /** 把接口返回的 searchList 转成应用内统一的搜索结果结构。 */
 function parseSearchResponse(payload, { keyword = '' } = {}) {
   if (payload == null || payload === '') {
@@ -116,6 +128,7 @@ function parseSearchResponse(payload, { keyword = '' } = {}) {
       episode_count: episodeCountOf(video),
       tags: tagsOf(video),
       description: cleanText(video?.series_intro || ''),
+      social_info: socialInfoOf(video),
       url: `${SITE_ORIGIN}/detail?series_id=${seriesId}`,
     });
   }
@@ -243,6 +256,7 @@ function clearSearchCache() {
 module.exports = {
   searchHongguo,
   parseSearchResponse,
+  socialInfoOf,
   normalizeKeyword,
   classifyRequestError,
   clearSearchCache,

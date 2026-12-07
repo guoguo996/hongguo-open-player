@@ -211,9 +211,27 @@
                     <button type="button" class="download-cancel-btn" @click="cancelSelectDelete()">取消选择</button>
                   </template>
                   <template v-if="jobHasPending(job) || job.running">
-                    <button v-if="job.running" type="button" class="download-cancel-btn" @click="pauseBatchDownload(job.series_id)">暂停</button>
-                    <button v-else-if="job.paused" type="button" class="download-cancel-btn download-resume-btn" @click="resumeBatchDownload(job.series_id)">继续下载</button>
-                    <button type="button" class="download-cancel-btn" @click="cancelBatchDownload(job.series_id)">取消</button>
+                    <button
+                      v-if="job.running && !job.paused"
+                      type="button"
+                      class="download-cancel-btn"
+                      :disabled="downloadActionPending?.id === job.series_id"
+                      @click="pauseBatchDownload(job.series_id)"
+                    >{{ downloadActionPending?.id === job.series_id && downloadActionPending?.type === 'pause' ? '处理中…' : '暂停' }}</button>
+                    <span v-else-if="job.paused && job.running" class="download-paused-tag">暂停中</span>
+                    <button
+                      v-else-if="job.paused"
+                      type="button"
+                      class="download-cancel-btn download-resume-btn"
+                      :disabled="downloadActionPending?.id === job.series_id"
+                      @click="resumeBatchDownload(job.series_id)"
+                    >{{ downloadActionPending?.id === job.series_id && downloadActionPending?.type === 'resume' ? '处理中…' : '继续下载' }}</button>
+                    <button
+                      type="button"
+                      class="download-cancel-btn"
+                      :disabled="downloadActionPending?.id === job.series_id"
+                      @click="cancelBatchDownload(job.series_id)"
+                    >{{ downloadActionPending?.id === job.series_id && downloadActionPending?.type === 'cancel' ? '取消中…' : '取消' }}</button>
                   </template>
                 </span>
               </div>
@@ -221,7 +239,7 @@
                 <div class="download-progress-fill" :style="{ width: jobProgressPercent(job) + '%' }"></div>
               </div>
               <div class="download-job-meta">
-                <span v-if="job.running && job.current_index">正在下载：第 {{ job.current_index }} 集</span>
+                <span v-if="job.running && job.current_index">{{ job.paused ? `正在暂停：第 ${job.current_index} 集（当前集完成后停止）` : `正在下载：第 ${job.current_index} 集` }}</span>
                 <span>清晰度：{{ job.quality }}</span>
                 <span>格式：{{ job.small_format ? '原始（小文件）' : 'H264 兼容' }}</span>
                 <span class="download-dir-line" :title="job.dir">保存到：{{ job.dir }}</span>
@@ -739,31 +757,39 @@
             <div v-if="currentDownloadJob" class="download-progress-card">
               <div class="download-progress-head">
                 <span>已下载 {{ downloadDoneCount }} / {{ currentDownloadJob.episodes.length }}</span>
-                <span v-if="currentDownloadJob.paused && !currentDownloadJob.running" class="download-paused-tag">已暂停</span>
+                <span v-if="currentDownloadJob.paused" class="download-paused-tag">{{ currentDownloadJob.running ? '暂停中' : '已暂停' }}</span>
                 <span v-if="downloadFailedCount" class="download-failed-count">失败 {{ downloadFailedCount }}</span>
                 <span class="download-head-actions">
                   <template v-if="downloadHasPending || currentDownloadJob.running">
                     <button
-                      v-if="currentDownloadJob.running"
+                      v-if="currentDownloadJob.running && !currentDownloadJob.paused"
                       type="button"
                       class="download-cancel-btn"
+                      :disabled="downloadActionPending?.id === currentDownloadJob.series_id"
                       @click="pauseBatchDownload()"
-                    >暂停</button>
+                    >{{ downloadActionPending?.id === currentDownloadJob.series_id && downloadActionPending?.type === 'pause' ? '处理中…' : '暂停' }}</button>
+                    <span v-else-if="currentDownloadJob.paused && currentDownloadJob.running" class="download-paused-tag">暂停中</span>
                     <button
                       v-else-if="currentDownloadJob.paused"
                       type="button"
                       class="download-cancel-btn download-resume-btn"
+                      :disabled="downloadActionPending?.id === currentDownloadJob.series_id"
                       @click="resumeBatchDownload()"
-                    >继续下载</button>
-                    <button type="button" class="download-cancel-btn" @click="cancelBatchDownload()">取消</button>
+                    >{{ downloadActionPending?.id === currentDownloadJob.series_id && downloadActionPending?.type === 'resume' ? '处理中…' : '继续下载' }}</button>
+                    <button
+                      type="button"
+                      class="download-cancel-btn"
+                      :disabled="downloadActionPending?.id === currentDownloadJob.series_id"
+                      @click="cancelBatchDownload()"
+                    >{{ downloadActionPending?.id === currentDownloadJob.series_id && downloadActionPending?.type === 'cancel' ? '取消中…' : '取消' }}</button>
                   </template>
-                  <span v-else class="download-done-tag">已完成</span>
+                  <span v-else class="download-done-tag">{{ currentDownloadJob.canceled ? '已取消' : '已完成' }}</span>
                 </span>
               </div>
               <div class="download-progress-bar">
                 <div class="download-progress-fill" :style="{ width: downloadProgressPercent + '%' }"></div>
               </div>
-              <div v-if="currentDownloadJob.current_index" class="download-current">正在下载：第 {{ currentDownloadJob.current_index }} 集</div>
+              <div v-if="currentDownloadJob.current_index" class="download-current">{{ currentDownloadJob.paused ? `正在暂停：第 ${currentDownloadJob.current_index} 集（当前集完成后停止）` : `正在下载：第 ${currentDownloadJob.current_index} 集` }}</div>
               <div class="download-dir-line" :title="currentDownloadJob.dir">保存到：{{ currentDownloadJob.dir }}</div>
 
               <!-- 已下载集数列表：点击直接播放本地文件（免解密秒开） -->

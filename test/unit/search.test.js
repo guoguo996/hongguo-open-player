@@ -65,6 +65,25 @@ test('App search fallback also suppresses unrelated recommendations', () => {
   assert.equal(empty.nextPage, null);
 });
 
+test('search results preserve drama ratings and hot scores from website and App payloads', () => {
+  const metadata = { rating: 9.6, rating_count: 1234, hot_score_data: { text: '5367万热度' } };
+  const website = web.parseSearchResponse({ searchList: [webDrama('123456', '离婚以后', metadata)] }, { keyword: '离婚' });
+  assert.deepEqual(website.results[0].social_info, { rating: 9.6, rating_count: '1234', hot_text: '5367万热度' });
+
+  const payload = { search_tabs: [{ tab_type: 11, has_more: false, data: [
+    { video_data: [{ series_id: '123456', title: '离婚以后', ...metadata }] },
+  ] }] };
+  assert.deepEqual(app.parseSearchPayload(payload, { keyword: '离婚' }).results[0].social_info,
+    { rating: 9.6, rating_count: '1234', hot_text: '5367万热度' });
+});
+
+test('catalog cards preserve drama ratings and hot scores', () => {
+  const catalog = require('../../src/server/native/hongguo-app-catalog');
+  const cards = catalog.parseVideoCards([{ series_id: '123456', title: '离婚以后', content_type: 1,
+    rating: 9.1, hot_score_data: { text: '1000万热度' } }], [1]);
+  assert.deepEqual(cards[0].social_info, { rating: 9.1, rating_count: '', hot_text: '1000万热度' });
+});
+
 test('search relevance normalizes width and case and does not match unrelated IDs or URLs', () => {
   const payload = { searchList: [webDrama('123456', 'ＡＩ 都市故事', {
     series_cover: 'https://example.com/zzzxqv987654321', category_list: [{ name: '爱情' }],

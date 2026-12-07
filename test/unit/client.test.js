@@ -1089,6 +1089,25 @@ test('video error handler provides specific guidance for MediaError code 2 strea
   assert.equal(state.videoErrorMessage.value, '视频流读取中断（网络或取流异常）；请点击“重试本集”或切换分集');
 });
 
+test('download pause action exposes immediate pending feedback and refreshes paused state', async () => {
+  let resolvePause;
+  const state = client(async url => {
+    if (url === '/api/downloads/pause') return new Promise(resolve => { resolvePause = resolve; });
+    if (url === '/api/downloads') return response({ jobs: [{ series_id: '123', running: true, paused: true, episodes: [{ status: 'pending' }] }] });
+    return response({});
+  });
+  state.activeSeries.value = { series_id: '123' };
+  state.downloadJobs.value = [{ series_id: '123', running: true, paused: false, episodes: [{ status: 'pending' }] }];
+
+  const pending = state.pauseBatchDownload();
+  assert.equal(state.downloadActionPending.value.id, '123');
+  assert.equal(state.downloadActionPending.value.type, 'pause');
+  resolvePause(response({ paused: true }));
+  await pending;
+  assert.equal(state.downloadActionPending.value, null);
+  assert.equal(state.downloadJobs.value[0].paused, true);
+});
+
 test('parseSeasonInfo correctly parses Chinese, Arabic numbers, suffixes and brackets', () => {
   const state = client(async () => response({}));
   const p1 = state.parseSeasonInfo('万妖图录传第一季');
@@ -1202,6 +1221,17 @@ test('selectSeason switches active drama in theater, closes modal and resets sid
   assert.equal(state.sidebarTab.value, 'episodes');
 });
 
+test('openTheater keeps catalog rating when detail omits social_info', async () => {
+  const state = client(async url => {
+    if (url.startsWith('/api/series/')) {
+      return response({ series_id: '123', series_title: '测试短剧第一季', episodes: [{ vid: '1', vid_index: 1 }] });
+    }
+    return response({ results: [] });
+  });
+  await state.openTheater({ series_id: '123', series_title: '测试短剧第一季', social_info: { rating: 9.2 } });
+  assert.equal(state.activeSeries.value.social_info.rating, 9.2);
+});
+
 test('searchSeriesGlobally closes modal, exits theater and initiates search', async () => {
   let searchHandled = false;
   const state = client(async (url) => {
@@ -1240,6 +1270,14 @@ test('copyDramaTitle copies title to clipboard and gives feedback', async () => 
 
   assert.equal(clipboardText, '万妖图录传第一季');
   assert.equal(state.titleCopied.value, true);
+});
+
+test('download controls include pending, paused and canceled labels', () => {
+  const path = require('node:path');
+  const html = fs.readFileSync(path.resolve(__dirname, '../../src/client/index.html'), 'utf-8');
+  assert.ok(html.includes('暂停中'));
+  assert.ok(html.includes('取消中…'));
+  assert.ok(html.includes("currentDownloadJob.canceled ? '已取消' : '已完成'"));
 });
 
 test('index.html and app.css include multi-season navigation and text selection styles', () => {

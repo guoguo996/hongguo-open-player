@@ -108,6 +108,89 @@ test('cancel marks remaining episodes as canceled and stops fetching', async () 
     assert.equal(fs.readdirSync(dir).length, 1);
 });
 
+test('cancel aborts the in-flight request and keeps the task when downloaded files exist', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-dl-out-'));
+    let started;
+    const didStart = new Promise(resolve => { started = resolve; });
+    let capturedSignal;
+    const service = new DownloadService({
+        getBuffer: (vid, _quality, options) => {
+            if (vid === '1000000000000000051') return Promise.resolve(Buffer.from('first'));
+            capturedSignal = options.signal;
+            started();
+            return new Promise((_resolve, reject) => {
+                options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+            });
+        },
+        skipPersist: true,
+    });
+    service.enqueue({
+        seriesId: '77008', seriesTitle: '剧', dir,
+        episodes: [
+            { vid: '1000000000000000051', vid_index: 1, title: '一' },
+            { vid: '1000000000000000052', vid_index: 2, title: '二' },
+        ],
+    });
+    await didStart;
+    assert.equal(service.cancel('77008'), true);
+    const immediate = service.status().jobs.find(item => item.series_id === '77008');
+    assert.equal(immediate.canceled, true);
+    assert.equal(immediate.running, false, '取消后状态快照应立即表现为已停止');
+    assert.equal(immediate.episodes[0].status, 'done');
+    assert.equal(immediate.episodes[1].status, 'canceled');
+    await service.chain;
+    assert.equal(capturedSignal.aborted, true);
+    const job = service.status().jobs.find(item => item.series_id === '77008');
+    assert.equal(job.canceled, true);
+    assert.equal(job.running, false);
+    assert.equal(job.episodes[0].status, 'done');
+    assert.equal(job.episodes[1].status, 'canceled');
+    const restored = new DownloadService({ getBuffer: async () => Buffer.from('unused'), skipPersist: false });
+    const restoredJob = restored.status().jobs.find(item => item.series_id === '77008');
+    assert.equal(restoredJob.canceled, true);
+    assert.equal(restoredJob.episodes[0].status, 'done');
+    assert.equal(restoredJob.episodes[1].status, 'canceled', '已取消任务重启后不能恢复为待下载');
+});
+
+test('cancel removes the task when no episode was downloaded', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-dl-out-'));
+    let started;
+    const didStart = new Promise(resolve => { started = resolve; });
+    const service = new DownloadService({
+        getBuffer: (_vid, _quality, options) => {
+            started();
+            return new Promise((_resolve, reject) => {
+                options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+            });
+        },
+        skipPersist: true,
+    });
+    service.enqueue({
+        seriesId: '77010', seriesTitle: '空任务', dir,
+        episodes: [{ vid: '1000000000000000071', vid_index: 1, title: '一' }],
+    });
+    await didStart;
+    assert.equal(service.cancel('77010'), true);
+    await service.chain;
+    assert.equal(service.status().jobs.find(job => job.series_id === '77010'), undefined);
+    assert.equal(fs.existsSync(path.join(dir, '空任务')), false);
+});
+
+test('restore removes legacy canceled empty job cards', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-dl-out-'));
+    const jobsFile = path.join(process.env.HONGGUO_DATA_DIR, 'download-jobs.json');
+    fs.writeFileSync(jobsFile, JSON.stringify({ jobs: [{
+        series_id: '77011', series_title: '旧空任务', quality: 'auto', small_format: false,
+        dir: path.join(dir, '旧空任务'), canceled: true,
+        rows: [{ vid: '1000000000000000081', vid_index: 1, title: '一' }],
+        episodes: [{ vid_index: 1, status: 'canceled', file: '' }],
+    }] }));
+    const service = new DownloadService({ getBuffer: async () => Buffer.from('unused'), skipPersist: false });
+    assert.equal(service.status().jobs.find(job => job.series_id === '77011'), undefined);
+    const saved = JSON.parse(fs.readFileSync(jobsFile, 'utf8'));
+    assert.equal(saved.jobs.find(job => job.series_id === '77011'), undefined);
+});
+
 test('pause stops after current episode; resume continues remaining ones', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-dl-out-'));
     const gates = new Map();
@@ -133,6 +216,9 @@ test('pause stops after current episode; resume continues remaining ones', async
         }, 10);
     });
     assert.equal(service.pause('77005'), true);
+    const pausedSnapshot = service.status().jobs.find(item => item.series_id === '77005');
+    assert.equal(pausedSnapshot.paused, true);
+    assert.equal(pausedSnapshot.running, true, '暂停请求后当前集仍在处理，界面应显示暂停中');
     gates.release();
     await service.chain;
     let eps = service.status().jobs[0].episodes;
@@ -185,6 +271,31 @@ test('deleteEpisodes supports selective and delete-all with missing accounting',
     assert.equal(result.removed, 1);
     assert.equal(fs.existsSync(outDir), false, '空剧集目录应被清理');
     assert.equal(service.status().jobs.find(job => job.series_id === '77006'), undefined);
+});
+
+test('selective delete removes the task after the last downloaded file even when failures remain', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-dl-out-'));
+    const service = new DownloadService({
+        getBuffer: async vid => {
+            if (vid === '1000000000000000062') throw new Error('模拟下载失败');
+            return Buffer.from('mp4');
+        },
+        skipPersist: true,
+    });
+    service.enqueue({
+        seriesId: '77009', seriesTitle: '剧', dir,
+        episodes: [
+            { vid: '1000000000000000061', vid_index: 1, title: '一' },
+            { vid: '1000000000000000062', vid_index: 2, title: '二' },
+        ],
+    });
+    await service.chain;
+    assert.equal(service.status().jobs[0].episodes[0].status, 'done');
+    assert.equal(service.status().jobs[0].episodes[1].status, 'failed');
+    const result = service.deleteEpisodes('77009', [1]);
+    assert.equal(result.removed, 1);
+    assert.equal(service.status().jobs.find(job => job.series_id === '77009'), undefined);
+    assert.equal(fs.existsSync(path.join(dir, '剧')), false);
 });
 
 test('delete-all removes paused job record even with nothing downloaded', async () => {

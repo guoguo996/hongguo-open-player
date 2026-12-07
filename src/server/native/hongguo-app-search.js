@@ -2,6 +2,7 @@
 const { signedSearchRequest, parseSearchInteger, requestJson } = require('./app-source');
 const { getPlaybackDevice } = require('./playback-device');
 const { matchesSearchKeyword } = require('./search-relevance');
+const { socialInfoOf } = require('./hongguo-search');
 
 const SEARCH_TAB = 11;
 const DEFAULT_TIMEOUT_MS = 8000;
@@ -64,6 +65,7 @@ function parseSearchPayload(payload, { page = 1, keyword = '' } = {}) {
       cover: appCover(video?.cover),
       episode_count: Number(video?.episode_cnt ?? video?.episode_count ?? 0) || 0,
       description: cleanTitle(video?.series_intro || video?.video_desc || cell?.series_intro || ''),
+      social_info: socialInfoOf(video),
       source: 'hongguo',
       url: `https://hongguoduanju.com/detail?series_id=${seriesId}`,
     });

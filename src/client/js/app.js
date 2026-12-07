@@ -2234,6 +2234,7 @@ const app = createApp({
     const downloadCustomCount = ref(50); // 自定义下载集数（输入框）
     const downloadSmallFormat = ref(false); // 勾选=保留原始 HEVC（文件小）；默认转码 H264（全兼容）
     const downloadStarting = ref(false);
+    const downloadActionPending = ref(null); // { id, type }：点击暂停/取消/继续后的即时反馈
     const downloadJobs = ref([]); // /api/downloads 轮询快照
     const downloadDirPref = ref('');
     const downloadDirInput = ref('');
@@ -2337,13 +2338,18 @@ const app = createApp({
       const arg = typeof seriesId === 'string' || typeof seriesId === 'number' ? String(seriesId) : '';
       const id = arg || currentDownloadJob.value?.series_id || activeSeries.value?.series_id;
       if (!id) return;
+      downloadActionPending.value = { id, type: 'cancel' };
       try {
-        await fetch('/api/downloads/cancel', {
+        const response = await fetch('/api/downloads/cancel', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ series_id: id }),
         });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         await refreshDownloadJobs();
       } catch (_) { notify('取消下载失败，请重试'); }
+      finally {
+        if (downloadActionPending.value?.id === id && downloadActionPending.value?.type === 'cancel') downloadActionPending.value = null;
+      }
     }
 
     // 暂停：当前集解密完成后停下（单集内部不可中断，短剧集耗时可接受）
@@ -2351,13 +2357,18 @@ const app = createApp({
       const arg = typeof seriesId === 'string' || typeof seriesId === 'number' ? String(seriesId) : '';
       const id = arg || currentDownloadJob.value?.series_id;
       if (!id) return;
+      downloadActionPending.value = { id, type: 'pause' };
       try {
-        await fetch('/api/downloads/pause', {
+        const response = await fetch('/api/downloads/pause', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ series_id: id }),
         });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         await refreshDownloadJobs();
       } catch (_) { notify('暂停失败，请重试'); }
+      finally {
+        if (downloadActionPending.value?.id === id && downloadActionPending.value?.type === 'pause') downloadActionPending.value = null;
+      }
     }
 
     // 继续：唤醒暂停任务跑剩余集数（已落盘文件自动跳过）
@@ -2365,13 +2376,18 @@ const app = createApp({
       const arg = typeof seriesId === 'string' || typeof seriesId === 'number' ? String(seriesId) : '';
       const id = arg || currentDownloadJob.value?.series_id;
       if (!id) return;
+      downloadActionPending.value = { id, type: 'resume' };
       try {
-        await fetch('/api/downloads/resume', {
+        const response = await fetch('/api/downloads/resume', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ series_id: id }),
         });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         await refreshDownloadJobs();
       } catch (_) { notify('恢复下载失败，请重试'); }
+      finally {
+        if (downloadActionPending.value?.id === id && downloadActionPending.value?.type === 'resume') downloadActionPending.value = null;
+      }
     }
 
     // 任务是否仍有待下载集（完成后隐藏暂停/取消按钮，保留播放列表）
@@ -2410,6 +2426,7 @@ const app = createApp({
     const jobStatusLabel = job => {
       if (job.running) return '下载中';
       if (job.paused) return '已暂停';
+      if (job.canceled) return '已取消';
       if (jobFailedCount(job)) return `${jobFailedCount(job)} 集失败`;
       if (jobPendingCount(job)) return '等待中';
       if ((job.episodes || []).some(ep => ep.status === 'canceled')) return '已取消';
@@ -2418,6 +2435,7 @@ const app = createApp({
     const jobStatusClass = job => {
       if (job.running) return 'running';
       if (job.paused) return 'paused';
+      if (job.canceled) return 'done';
       if (jobFailedCount(job)) return 'failed';
       if (jobPendingCount(job)) return 'waiting';
       return 'done';
@@ -2661,6 +2679,10 @@ const app = createApp({
         }
         if ((!detail.tags || detail.tags.length === 0) && Array.isArray(drama?.tags)) {
           detail.tags = drama.tags;
+        }
+        // 目录/搜索项可能已带官网评分；详情通道缺失时保留它，供侧栏和详情弹窗展示。
+        if (!Number(detail.social_info?.rating) && Number(drama?.social_info?.rating)) {
+          detail.social_info = { ...detail.social_info, ...drama.social_info };
         }
         activeSeries.value = detail;
         localPlaybackIndex.value = null; // 换剧退出本地直连模式
@@ -3567,7 +3589,7 @@ const app = createApp({
       switchSidebarTab,
       downloadRange, downloadRangeOptions, downloadFromFirst, downloadCustomCount, downloadSmallFormat,
       downloadSelection, downloadStarting, downloadJobs,
-      currentDownloadJob, downloadDoneCount, downloadFailedCount,
+      currentDownloadJob, downloadDoneCount, downloadFailedCount, downloadActionPending,
       downloadProgressPercent, startBatchDownload, cancelBatchDownload,
       pauseBatchDownload, resumeBatchDownload,
       downloadHasPending, downloadDoneEpisodes, playDownloadedEpisode,

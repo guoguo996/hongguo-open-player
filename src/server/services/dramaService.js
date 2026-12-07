@@ -139,6 +139,16 @@ class DramaService {
     } catch (err) {
       logger.warn('DramaService', `获取分集互动数据失败，将回退整剧统计 seriesId=${sid}: ${err.message}`);
     }
+    // 官网详情被预览截断或官网通道失败时，评分不会随 App 全集目录返回；
+    // 用同一剧名从官网搜索补回整剧评分，避免播放页三处评分空缺。
+    let socialInfo = data.social_info || null;
+    if (!Number(socialInfo?.rating) && data.series_title) {
+      try {
+        const found = await hgSearch.searchHongguo(data.series_title, { page: 1, retries: 0, timeout: 4000 });
+        const match = found.results.find(item => String(item.series_id) === sid);
+        if (match?.social_info?.rating) socialInfo = { ...socialInfo, ...match.social_info };
+      } catch (_) { /* 评分非关键数据，补拉失败时保留空值 */ }
+    }
     const detail = {
       series_id: sid,
       series_title: data.series_title || '',
@@ -147,7 +157,7 @@ class DramaService {
       intro: data.intro || '',
       tags: Array.isArray(data.tags) ? data.tags : [],
       episode_label: data.episode_label || '',
-      social_info: data.social_info || null,
+      social_info: socialInfo,
       // App 通道的整剧收藏数/状态（官网 social_info 缺失时前端用它兜底；收藏=follow 语义）
       series_collect_count: episodeSocial ? (Number(episodeSocial.series_collect_count) || 0) : 0,
       series_collected: episodeSocial ? Boolean(episodeSocial.collected) : null,

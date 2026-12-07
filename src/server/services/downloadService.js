@@ -47,6 +47,7 @@ class DownloadService {
             const raw = fs.readFileSync(jobsStorePath(), 'utf8');
             const list = JSON.parse(raw);
             if (!Array.isArray(list?.jobs)) return;
+            let cleanedCanceledEmpty = false;
             for (const saved of list.jobs) {
                 if (!/^\d{1,30}$/.test(String(saved?.series_id || ''))) continue;
                 const job = {
@@ -59,6 +60,7 @@ class DownloadService {
                     controller: new AbortController(),
                     running: false,
                     paused: false,
+                    canceled: saved.canceled === true,
                     current_index: null,
                     episodes: new Map(),
                 };
@@ -66,19 +68,21 @@ class DownloadService {
                     const entry = (saved.episodes || []).find(item => Number(item?.vid_index) === row.vid_index);
                     job.episodes.set(row.vid_index, {
                         vid: row.vid,
-                        // 重启后仍保留 done 状态（本地点播/续传依赖它）；进行中的集重置为待处理
-                        status: entry?.status === 'done' ? 'done' : 'pending',
+                        // 重启后仍保留 done 状态（本地点播/续传依赖它）；已取消任务保持取消，其余重置为待处理
+                        status: entry?.status === 'done' ? 'done' : job.canceled ? 'canceled' : 'pending',
                         file: entry?.status === 'done' ? String(entry.file || '') : '',
                         error: '',
                     });
                 }
                 // 已全部完成的任务无需恢复执行
                 const hasPending = [...job.episodes.values()].some(entry => entry.status === 'pending');
-                if (hasPending && job.rows.length) {
+                if (hasPending && job.rows.length && !job.canceled) {
                     this.chain = this.chain.then(() => this.run(job)).catch(() => {});
                 }
                 this.jobs.set(job.series_id, job);
+                if (this.discardCanceledEmptyJob(job)) cleanedCanceledEmpty = true;
             }
+            if (cleanedCanceledEmpty) this.persistState();
             if (this.jobs.size) logger.info('DownloadService', `已恢复 ${this.jobs.size} 个下载任务记录（含已下载集数）`);
         } catch (error) {
             if (error?.code !== 'ENOENT') logger.warn('DownloadService', `恢复下载任务记录失败: ${error?.message}`);
@@ -95,6 +99,7 @@ class DownloadService {
                     small_format: job.small_format === true,
                     dir: job.dir,
                     rows: job.rows,
+                    canceled: job.canceled === true,
                     episodes: job.rows.map(row => {
                         const entry = job.episodes.get(row.vid_index);
                         return { vid_index: row.vid_index, status: entry.status, file: entry.file };
@@ -162,6 +167,7 @@ class DownloadService {
             controller: new AbortController(),
             running: false,
             paused: false, // 暂停：当前集完成后停止取后续集，恢复后继续
+            canceled: false,
             current_index: null,
             episodes: new Map(), // vid_index -> { vid, status: pending|done|failed|canceled, file, error }
         };
@@ -178,13 +184,26 @@ class DownloadService {
     cancel(seriesId) {
         const job = this.jobs.get(String(seriesId || ''));
         if (!job) return false;
-        if (job.running) job.controller.abort(new Error('用户取消下载'));
-        else {
+        job.canceled = true;
+        if (!job.controller.signal.aborted) job.controller.abort(new Error('用户取消下载'));
+        if (!job.running) {
             for (const entry of job.episodes.values()) {
                 if (entry.status === 'pending') entry.status = 'canceled';
             }
+            this.discardCanceledEmptyJob(job);
             this.persistState();
         }
+        return true;
+    }
+
+    // 取消后若没有任何已下载文件，则移除空任务卡片；有已下载文件时保留供本地播放。
+    discardCanceledEmptyJob(job) {
+        if (!job.canceled || job.running) return false;
+        const hasDone = [...job.episodes.values()].some(entry => entry.status === 'done');
+        if (hasDone) return false;
+        this.jobs.delete(job.series_id);
+        this.removeSeriesDir(job.dir);
+        logger.info('DownloadService', `《${job.series_title}》已取消且无已下载文件，任务记录已移除`);
         return true;
     }
 
@@ -226,10 +245,10 @@ class DownloadService {
             this.removeSeriesDir(job.dir);
             logger.info('DownloadService', `《${job.series_title}》已删除全部内容，任务记录已移除`);
         } else {
-            // 指定集删除：全部删完且任务不在进行中时移除空记录
+            // 指定集删除：最后一个已下载文件也删掉且任务不在进行中时移除空记录。
+            // 失败/取消记录不代表仍有可播放文件，不应阻止空卡片清理。
             const hasDone = [...job.episodes.values()].some(entry => entry.status === 'done');
-            const hasFailed = [...job.episodes.values()].some(entry => entry.status === 'failed');
-            if (!job.running && !job.paused && !hasDone && !hasFailed) {
+            if (!job.running && !job.paused && !hasDone) {
                 if (!job.controller.signal.aborted) job.controller.abort(new Error('已全部删除'));
                 this.jobs.delete(job.series_id);
                 this.removeSeriesDir(job.dir);
@@ -264,7 +283,7 @@ class DownloadService {
     /** 继续：唤醒暂停任务跑剩余 pending 集（幂等，运行中的任务只清标志） */
     resume(seriesId) {
         const job = this.jobs.get(String(seriesId || ''));
-        if (!job || job.controller.signal.aborted) return false;
+        if (!job || job.canceled || job.controller.signal.aborted) return false;
         job.paused = false;
         if (!job.running) {
             this.chain = this.chain.then(() => this.run(job)).catch(() => {});
@@ -305,6 +324,7 @@ class DownloadService {
                         background: true,
                         // 默认（不勾小文件格式）转码为 H264 保证浏览器可播；勾选后保留原始 HEVC
                         allowHevc: job.small_format === true,
+                        signal: job.controller.signal,
                     });
                     if (job.controller.signal.aborted) break;
                     if (job.paused) {
@@ -338,10 +358,12 @@ class DownloadService {
             job.running = false;
             if (job.controller.signal.aborted) {
                 job.paused = false;
+                job.canceled = true;
                 for (const entry of job.episodes.values()) {
                     if (entry.status === 'pending') entry.status = 'canceled';
                 }
             }
+            this.discardCanceledEmptyJob(job);
             this.persistState();
         }
     }
@@ -349,7 +371,9 @@ class DownloadService {
     snapshot(job) {
         const episodes = job.rows.map(row => {
             const entry = job.episodes.get(row.vid_index);
-            return { vid_index: row.vid_index, vid: row.vid, title: row.title, status: entry.status, file: entry.file, error: entry.error };
+            return { vid_index: row.vid_index, vid: row.vid, title: row.title,
+                status: job.canceled && entry.status === 'pending' ? 'canceled' : entry.status,
+                file: entry.file, error: entry.error };
         });
         return {
             series_id: job.series_id,
@@ -357,9 +381,10 @@ class DownloadService {
             dir: job.dir,
             quality: job.quality,
             small_format: job.small_format === true,
-            running: job.running,
+            running: job.running && !job.canceled,
             paused: job.paused && !job.controller.signal.aborted,
-            current_index: job.current_index,
+            canceled: job.canceled === true,
+            current_index: job.canceled ? null : job.current_index,
             episodes,
         };
     }
