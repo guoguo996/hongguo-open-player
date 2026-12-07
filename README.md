@@ -1,158 +1,272 @@
+<p align="center"><img src="src/client/assets/app-icon.png" alt="红果播放器 Plus 图标" width="96" height="96"></p>
 
-<p><img src="src/client/assets/app-icon.png" alt="红果开源播放器：开放圆环与播放键图标" width="96" height="96"></p>
+<h1 align="center">红果播放器 Plus</h1>
 
-# 红果开源播放器 (Hongguo Open Player)
+<!-- <p align="center">跨平台红果短剧原生桌面客户端 · 基于 <a href="https://github.com/guoguo996/hongguo-open-player">hongguo-open-player</a> 的增强版</p> -->
 
-[![CI](https://github.com/guoguo996/hongguo-open-player/actions/workflows/ci.yml/badge.svg)](https://github.com/guoguo996/hongguo-open-player/actions/workflows/ci.yml)
-[![Release](https://github.com/guoguo996/hongguo-open-player/actions/workflows/build-release.yml/badge.svg)](https://github.com/guoguo996/hongguo-open-player/actions/workflows/build-release.yml)
-[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
+  <img src="https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20arm64%2Fx64-2f81f7.svg" alt="Platform">
+  <img src="https://img.shields.io/badge/Node.js-%E2%89%A518-339933.svg" alt="Node.js">
+  <img src="https://img.shields.io/badge/Electron-45-47848f.svg" alt="Electron">
+</p>
 
-一款红果短剧跨平台桌面播放客户端（支持 macOS 与 Windows）。无需安装安卓模拟器，内置流媒体解密与本地代理，提供剧目检索、演员与作品浏览、沉浸式观影、评论互动、推荐流预览与本地/云端进度记忆。并且支持登录红果账号，查看红果记录、收藏和预约记录。
+一款基于 **Electron + Node.js / Express + Vue 3** 的红果短剧桌面播放客户端，支持 Windows 与 macOS。无需安装安卓模拟器，内置本地流媒体代理与实时解密，提供剧目浏览、搜索、沉浸式播放、弹幕、账号云端记录、批量下载与离线播放等能力。
+
+> 本项目仅用于个人学习与流媒体处理技术研究，不提供、不存储、不分发任何音视频文件，详见文末免责声明。
+
+---
+
+## ✨ 功能一览
+
+### 📺 内容发现
+
+- **推荐流**：接入红果官方个性化推荐，全屏沉浸式预览，滚轮或「换一个」切换剧目，一键进入完整播放页
+- **热门榜单 / 真人短剧 / 精品漫剧**：分类分页浏览，海报卡片展示集数、题材与简介
+- **搜索**：按剧名、演员、题材检索，自动保存最近 10 条搜索记录，支持单条删除与清空
+- **剧目详情**：热度、评分与评价数、点赞数、题材标签、剧情简介与整季剧评，支持一键复制剧名、收藏与继续播放
+
+### 🎬 播放体验
+
+- **免模拟器原生播放**：桌面端直连播放，告别笨重的安卓模拟器
+- **实时流式解密**：基于 CENC-MP4 容器动态重写（消除 `sinf` 还原为 `avc1`/`hvc1`）的本地代理，支持标准 HTTP Range 分片与任意拖动进度
+- **清晰度切换**：自动 / 1080P / 720P / 540P / 480P / 360P，自动续播到当前进度并持久化；不支持 HEVC 的环境自动回退 H.264
+- **ByteVC2 播放**：加密片源边转码边播放，跳转到未转换位置时按需生成，不支持分片时自动回退完整转换
+- **弹幕**：可调节显示行数（1 / 3 / 5）、滚动速度、不透明度、字号（12–45px），支持「高赞优先」
+- **选集与连播**：分组选集侧栏，支持上一集 / 下一集与自动连播
+- **系列全季**：自动识别同系列各季并按顺序排列，播放侧栏或大图弹窗一键换季
+- **沉浸式画幅**：竖屏 9:16 与横屏 16:9 均按视口等比铺满，支持全屏、双击全屏与铺满模式
+- **进度记忆**：本地保存每部剧的集数与精确秒数，随时继续播放
+
+### 👤 账号与云端同步
+
+- **双登录方式**：扫码登录或短信验证码登录红果账号
+- **云端记录**：红果记录（观看历史）、点赞记录、收藏记录、预约记录（区分未上线 / 已上线），从记录点开可按云端进度续播
+- **互动操作**：播放页点赞 / 收藏；系列全季弹窗可预约待上线的相关作品（下一季），写操作均采用二次确认并在提交后回读校验
+- **互动数据**：播放页展示当前集点赞数、评论数与整剧收藏数，评论支持查看回复与点赞
+
+### 📥 下载与离线
+
+- **批量下载**：按集数范围或自定义区间下载，清晰度跟随当前播放设置
+- **任务管理**：任务列表统一查看进度，支持暂停、继续、取消任务，并可删除已下载分集
+- **本地点播**：已下载分集点击直接播放本地文件，免解密秒开
+- **离线兜底**：上游接口不可用时，可用已下载的分集清单继续观看
+
+### 🖥️ 桌面与系统
+
+- **跨平台打包**：Windows（NSIS 安装、单文件便携、ZIP）与 macOS（Apple Silicon / Intel 的 DMG、ZIP）
+- **老板键**：自定义全局快捷键，任意界面一键隐藏 / 恢复应用
+- **快捷键全覆盖**：空格/K 播放暂停、↑/↓ 切集、←/→ 快进退、F 全屏、J 侧栏、M 静音等
+- **运行诊断**：内置日志查看，菜单可生成新的设备 ID、检查版本更新
 
 ---
 
 ## 📸 界面预览
 
-以下截图来自桌面版实际运行界面，剧目、弹幕和榜单内容会随来源更新。
+> 截图为实际运行画面，界面细节可能随版本迭代调整。
 
-### 播放、弹幕与剧集/系列季切换
+### 播放与互动
 
-在播放页观看短剧、调整弹幕和播放设置；右侧侧栏不仅支持按分组快速切换剧集，还能一键查看并换季播放同一系列短剧。
+![播放页：竖屏短剧画面、弹幕与右侧选集/详情侧栏](docs/screenshots/theater-playback-v2.png)
 
-![短剧播放界面：视频上方显示弹幕，右侧展示剧目介绍、系列全季与分组选集](docs/screenshots/theater-playback.jpg)
+### 浏览与搜索
 
-### 系列全季排序选看
+![短剧目录：分类导航与海报卡片](docs/screenshots/catalog-overview-v2.png)
 
-针对拥有多季的短剧，系统自动识别并提取基础剧名，将系列所有季目按顺序（第 1 季到末季）严格升序排列展示；支持在侧栏面板或大图卡片弹窗中直接换季播放，告别手动重新搜索。
+![搜索与最近搜索](docs/screenshots/search-history.jpg)
 
-![系列全季对话框：多季短剧严格按顺序排好序，清晰展示当前播放季与各季信息，支持点击即播](docs/screenshots/series-seasons.jpg)
+### 系列全季
 
-### 浏览短剧
+同一系列的多季短剧自动聚合，按季顺序排列，点选即换季播放。
 
-从热门榜单和分类浏览短剧，通过海报、集数和简介挑选想看的内容。
+![系列全季弹窗](docs/screenshots/series-seasons.jpg)
 
-![热门短剧目录：顶部提供分类导航和搜索，下面以海报卡片展示短剧](docs/screenshots/catalog-overview.jpg)
+### 账号云端记录
 
-### 搜索与最近搜索
-
-搜索剧名、演员或题材；再次点击搜索框时，可直接选择本地保存的最近搜索。
-
-![搜索结果及最近搜索下拉列表](docs/screenshots/search-history.jpg)
-
-### 红果记录
-
-可以查看登录红果账号的观看记录
+登录红果账号后可查看并续播云端记录。
 
 ![红果记录](docs/screenshots/record.png)
 
-### 收藏记录
-
-可以查看登录红果账号的收藏记录
-
 ![收藏记录](docs/screenshots/collect.png)
-
-### 预约记录
-
-可以查看登录红果账号的预约记录
 
 ![预约记录](docs/screenshots/reserve.png)
 
----
+### 本地观看历史
 
-## ✨ 核心特性
-
-* **🚀 免模拟器极速播放**：直接在桌面端原生直连播放，告别笨重的安卓模拟器；
-* **🎬 实时流式解密代理**：内置基于 Spade-A 派生算法的 CENC-MP4 流式解密中间件，动态重写 MP4 容器（消除 `sinf` 还原为 `avc1`/`hvc1`），支持标准 HTTP Range 分片请求与 Seek 拖拽；
-* **🎞️ ByteVC2 播放**：下载加密片源后边转码边播放；跳转到尚未转换的位置时需等待相应片段生成，不支持分片播放时会自动回退到完整转换；
-* **🎞️ 分集选择、系列全季与连续播放**：通过匿名设备协议获取剧目分集，支持上一集、下一集及自动连播；针对多季短剧智能聚合系列各季目并严格升序排序，支持在播放侧栏直接选集、切季，或呼出系列全季弹窗快速换季选看；
-* **👤 红果账号登录与云同步**：扫码登录红果账号，观看历史与收藏云端同步；追剧预约支持「已预约 / 已上线」完整列表（自动翻页聚合全部数据），上线即可一键播放；
-* **💬 评论互动与剧评**：播放页可查看分集评论并点赞，支持展开查看评论回复（楼中楼显示「回复 @某人」前缀）；剧目详情弹窗展示当前季评分与评价数，内嵌整季剧评列表（独立于分集评论的上游通道），支持加载更多；
-* **📺 清晰度切换**：播放控制栏可在 自动 / 1080p / 720p / 540p / 480p / 360p 间即时切换，自动续播到当前进度并持久化记忆；不支持 HEVC 的设备自动回退 H.264；
-* **🎯 推荐频道**：抖音式全屏沉浸推荐流，自动连播预览，点击画面暂停 / 播放，滚轮或「换一个」切换剧目，感兴趣时点「观看完整视频」进入完整播放页；
-* **🛡️ 播放自愈与设备池**：流服务过载自动重试、设备鉴权受限自动注册新设备并重试当前集；换下设备入池保留，冷却期优先切换历史可用老设备（5 分钟限频），避免反复注册零信任新设备触发风控；
-* **🔐 老板键**：设置弹窗支持自定义全局快捷键，任意界面一键隐藏 / 恢复应用；
-* **📋 剧名一键复制与选看**：剧目详情弹窗支持文本自由高亮复制与一键复制剧名到剪贴板，方便检索分享；
-* **⚡ 按需读取与预加载**：按播放器请求的 Range 范围读取并解密媒体，兼容路径支持并发分块下载；条件允许时预取下一集信息，减少连播等待；
-* **🔎 最近搜索**：搜索框保存最近 10 条搜索，支持再次搜索、单条删除和清空；
-* **💬 弹幕**：观看时可开启弹幕，并调整显示行数、滚动速度和不透明度；
-* **📱 沉浸式影院视效**：智能画幅自适应（横屏 16:9 / 竖屏 9:16 均按最大视口等比铺满），支持一键全屏、双击全屏、铺满模式与选集侧栏收展；
-* **⌨️ 快捷键对齐移动端**：
-  * `空格` / `K`：播放 / 暂停
-  * `↑` / `PageUp`：上一集
-  * `↓` / `PageDown`：下一集
-  * `←` / `→`：快退 / 快进 5 秒
-  * `F` 或 `双击画面`：全屏切换
-  * `J`：显示 / 隐藏选集侧栏
-  * `M`：静音 / 恢复声音
-  * `滚轮 ↑ / ↓`（视频画面上）：上一集 / 下一集
-  * `老板键`：全局隐藏 / 显示应用（默认可在设置弹窗中自定义录制）
-* **🕒 本地进度记忆与收藏**：本地持久化保存每部短剧的观看历史、当前集数及精确秒数，支持继续播放与书架收藏；
-* **🖥️ 跨平台原生桌面支持**：同时支持 macOS（Apple Silicon 与 Intel 架构）及 Windows（x64），提供原生安装包及免安装便携版。
+![本地历史](docs/screenshots/watch-history-v2.png)
 
 ---
 
-## 🍎 macOS 提示“应用已损坏，无法打开”
+## 🚀 快速开始
 
-目前 macOS 安装包未使用 Apple 开发者证书签名和公证，系统的安全检查可能阻止其打开，并提示“应用已损坏”。同样的提示也可能由下载损坏或文件被篡改引起。
+### 环境要求
 
-请先从项目的 [GitHub Releases](https://github.com/guoguo996/hongguo-open-player/releases) 重新下载安装包，选择适合自己 Mac 的版本，并将应用拖入“应用程序”文件夹。如果确认应用来自官方发布页面且未被篡改，仍然无法打开，可以打开“终端”并执行：
+| 项目 | 要求 |
+| --- | --- |
+| Node.js | 18 及以上（建议 20 LTS / 22 LTS） |
+| 包管理 | npm |
+| Python（仅源码运行） | Python 3，需包含 `requests`、`pycryptodome`、`unicorn`，用于 SDK 取源 Helper |
+| 网络 | 需可访问红果 / 番茄相关服务 |
+
+> Windows 正式安装包已内置 Python 运行时与取源物料，无需额外安装 Python。源码运行时如果自动探测不到可用 Python，可通过环境变量 `HONGGUO_SDK_PYTHON` 指定解释器路径。
+
+### 源码运行
 
 ```bash
-xattr -dr com.apple.quarantine "/Applications/红果开源播放器.app"
+# 1. 克隆仓库
+git clone https://gitee.com/l1184355814/hongguo.git
+cd hongguo
+
+# 2. 安装依赖
+npm install
+
+# 3. 启动桌面客户端（Electron 原生窗口）
+npm run app
 ```
 
-这条命令只移除该应用及其内部文件的下载隔离标记，不会关闭整个系统的安全检查。完成后重新打开应用。如果应用安装在其他位置，请将命令中的路径替换为实际路径；也可以输入 `xattr -dr com.apple.quarantine ` 后，将应用拖到终端窗口自动填入路径。如果提示权限不足，可在同一命令前加 `sudo `，并按提示输入 Mac 的登录密码。
+### 浏览器 / 后台服务模式
 
-移除隔离标记会绕过此应用的部分安全检查，请只对确认可信的文件使用。如果系统明确提示包含恶意软件，或重新下载后仍怀疑文件损坏、被篡改，请勿运行该命令。更多说明请参阅 [Apple 的安全打开应用指南](https://support.apple.com/zh-cn/102445)。
+适合在家庭服务器、NAS 或局域网环境中运行：
 
-## 播放取址诊断
+```bash
+# 启动本地服务，浏览器访问 http://127.0.0.1:8900
+npm start
 
-运行日志中的 `[AppRequest]` 记录每次 App 接口响应：接口域名和路径、HTTP 状态、耗时、正文长度、业务码和 `logid`。同一次播放的主接口与备用接口通过 `playback_id` 关联；`request_id` 标识单次请求，`device_key` 是设备身份的摘要。空正文仅标记为 `EMPTY_RESPONSE`，不能单凭此项认定设备被封禁。
+# 启动服务并自动打开浏览器
+node src/server/index.js --open
+```
 
-设备会话信息包括最近使用、成功和失败时间、请求计数、连续失败次数、请求前闲置时长，以及匹配当前接口的 Cookie 名称、数量和最近有效期。日志不记录 Cookie 值、签名或响应正文；`GET /api/device` 的 `session` 字段提供当前会话摘要，仍需播放器本地会话认证。
+也可使用一键脚本（自动检测 Node.js 并安装缺失依赖）：
 
-响应中的 `Set-Cookie` 会按域名、路径及有效期更新，即使响应为空或 HTTP 状态为错误也会处理。Cookie 变化立即保存到设备文件，常规使用统计最多每 30 秒保存一次；重启会加载有效期信息。旧设备请求的响应不会更新新设备。旧版设备文件只迁移 `install_id`、`store-region`、`store-region-src` 三个协议身份 Cookie，其余旧 Cookie 因缺少作用域信息不迁移；保留现有排除 `ttreq` 的行为。此维护不会自动注册或轮换设备。
+- Windows：双击 `start.bat`
+- macOS / Linux：`./start.sh`
 
-当全链域名对同一设备连续返回空响应时，播放链路会判定为上游限流并进入冷却（`RATE_LIMIT_COOLDOWN`），冷却期内客户端抑制自动换设备，避免「换设备绕过熔断」的恶性循环；换下设备会入池保留（含失败原因与冷却时间），冷却期优先切换池内历史可用老设备（5 分钟限频），池耗尽才注册全新设备。
+### 构建安装包
 
-## 🏗️ 架构设计与文档
+```bash
+npm run build:win    # Windows x64：NSIS 安装包 + 便携版 + ZIP
+npm run build:mac    # macOS：arm64 / x64 的 DMG + ZIP
+npm run build:all    # 一次构建 macOS 与 Windows
+```
 
-当前实现采用 **Electron 桌面窗口 + Node.js / Express 本地服务 + Vue 界面**，观看历史、收藏和最近搜索以本地 JSON 文件保存。早期方案中的 SwiftUI、AVPlayer 和 SQLite 选型不代表当前实现。
+构建产物输出到 `dist-electron/`。
 
-运行指南、实现记录与早期研究文档位于 `docs/`：
+### 测试
 
-* [🚀 快速开始与安装指南](docs/快速开始.md)
-* [🎮 播放器交互设计与键盘焦点](docs/播放器交互设计.md)
-* [📐 产品设计与技术架构（早期方案）](docs/产品设计与技术架构.md)
-* [🔍 参考项目架构解析：hongguo-player](docs/hongguo-player-architecture.md)
-* [🔍 参考项目架构解析：hongguo-drama](docs/hongguo-drama-architecture.md)
-* [🔍 参考项目架构解析：hongguo-downloader（云端交付链路）](docs/hongguo-downloader-architecture.md)
-* [🧪 真机接口验证与方案报告](docs/验证与实现方案.md)
+```bash
+npm test             # 单元回归 + 真实接口端到端测试
+npm run test:unit    # 仅本地回归，不访问上游网络
+npm run test:e2e     # 真实接口端到端（需联网）
+```
 
----
-
-## 💡 参考项目与致敬 (Acknowledgements & References)
-
-在本项目的设计与开发过程中，参考了社区中相关优秀开源项目的实践与研究：
-
-### 🔐 视频流解密与核心算法参考
-* [`zhangbaio/hongguo`](https://github.com/zhangbaio/hongguo)：红果短剧协议解析与媒体解密开源研究项目，提供了 CENC 解密与移动端协议处理参考；
-* [`N3urda/hongguoTV`](https://github.com/N3urda/hongguoTV) / [`woshishiq1/drpys`](https://github.com/hjdhnx/drpy-node)：开源短剧爬虫与算法派生实践，提供了基于 Spade-A 派生 AES 密钥的计算逻辑参考；
-* [`jackotom/hongguo-drama`](https://github.com/jackotom/hongguo-drama)：提供了 MP4 CENC 容器格式重写（消除 `sinf` 还原为 `avc1`/`hvc1`）及媒体处理参考。
-* [`wxyzh/ffmpeg-bvc2`](https://github.com/wxyzh/ffmpeg-bvc2)：提供了基于 FFmpeg 的 ByteVC2 解码补丁及构建方案参考。
-* [`librempeg/librempeg`](https://github.com/librempeg/librempeg)：提供了 ByteVC2 解码支持，是上述解码补丁的上游来源。
-
-### 🖥️ 客户端产品与交互设计参考
-* [`yangbin1322/hongguo-player`](https://github.com/yangbin1322/hongguo-player)：原第三方 macOS 客户端，提供了 9:16 沉浸式竖屏观影体验与原型交互参考。
-
-### ☁️ 云端长任务与交付链路参考
-* [`parallelpan/hongguo-downloader`](https://github.com/parallelpan/hongguo-downloader)：公开的架构与工程实践文档（CC BY-NC 4.0，不含可执行源码），提供了表级任务队列、下载与整包打包解耦、OSS 流式 ZIP、伸缩组单机自愈等设计取舍的参考；解析见 [参考项目架构解析：hongguo-downloader](docs/hongguo-downloader-architecture.md)。该项目线上另有按取件集数计费的服务，此处仅作技术交流。
+端到端测试使用独立临时目录，不会修改个人观看记录、收藏或设备数据。
 
 ---
 
-## ⚖️ 免责声明与版权声明
+## ❓ 常见问题
 
-1. **学习与技术交流**：本项目仅供个人学习、多媒体流处理与跨平台桌面应用开发技术交流研究，不用于任何商业用途。
-2. **参考开源项目**：因可能存在版权风险，本项目的所有内容与实现逻辑**均参考社区已开源的项目与公开网络技术资料**。
-3. **内容来源与版权**：所有短剧音视频数据与元信息均实时请求自公开网络服务，本项目不提供、不存储亦不分发任何音视频资源文件。请支持正版内容。
-4. **侵权与异议联系**：本项目高度尊重原创内容与相关知识产权。对于可能存在的侵权行为，如果有人觉得不合适，请联系作者进行处理（可通过 GitHub 提交 Issue 或联系作者），作者将在核实后第一时间进行删除或修改。
+### macOS 提示「应用已损坏，无法打开」
+
+安装包未使用 Apple 开发者证书签名与公证，系统安全检查可能拦截；也可能是下载损坏。请先重新下载并拖入「应用程序」，确认来源可信后执行：
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/红果播放器 Plus.app"
+```
+
+该命令只移除此应用的下载隔离标记，不会关闭系统安全检查。若系统明确提示恶意软件，请勿执行。详见 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
+
+### 打开剧集报错、取不到分集或播放失败
+
+红果上游接口与签名策略变动频繁，遇到此类问题按顺序排查：
+
+1. **更新到最新版本并重启应用**：服务端代码（`src/server`）改动需要重启进程才会生效
+2. **生成新的设备 ID**：右上角菜单 →「生成新的设备ID」，重新注册匿名设备后重试
+3. **查看运行日志**：菜单 →「打开日志目录」，关注 `[AppRequest]` 诊断行中的 `outcome`、`business_code` 与 `logid`
+4. 若仍失败，多半是上游接口封锁或限流，可提交 Issue 并附上日志片段
+
+### 播放取址诊断说明
+
+- `[AppRequest]` 记录每次 App 接口响应的域名、路径、HTTP 状态、耗时、正文长度、业务码与 `logid`
+- `request_id` 标识单次请求，`playback_id` 关联同一次播放的主备接口，`device_key` 为设备身份摘要
+- 空正文记为 `EMPTY_RESPONSE`，代表响应为空，不能单独据此判定设备被封禁
+- 日志不记录 Cookie 值、签名与响应正文；`GET /api/device` 的 `session` 字段提供会话摘要
+- 全链通道对同一设备连续空响应时，播放链路进入冷却（`RATE_LIMIT_COOLDOWN`），优先切换设备池中历史可用的老设备，池耗尽后才注册全新设备
+
+### 数据保存在哪里？
+
+均在项目 `data/` 目录（源码运行）或应用用户数据目录（安装包运行）：
+
+| 文件 | 内容 |
+| --- | --- |
+| `user_data.json` | 观看历史、收藏、最近搜索、偏好设置 |
+| `device.json` | 匿名播放设备身份（可随时重新生成） |
+| `account_session.json` | 红果账号登录凭据（加密存储，可退出登录清除） |
+
+---
+
+## 🏗️ 项目结构
+
+```
+src/
+├── electron/        Electron 主进程与预加载脚本（窗口、老板键、目录选择）
+├── server/          Node.js / Express 本地服务
+│   ├── index.js     HTTP 路由与本地会话鉴权
+│   ├── native/      上游协议与数据源（App/官网目录、搜索、取源、解密、账号、弹幕）
+│   └── services/    业务服务（播放流、流式分片、下载、本地存储、日志）
+└── client/          Vue 3 单页界面（播放器、目录、记录、设置）
+vendor/              SDK 取源 Helper 与 ByteVC2 解码物料
+build/               图标、转码与打包资源
+docs/                设计与参考文档、界面截图
+test/                单元测试与端到端验证脚本
+```
+
+**技术栈**：Electron 45 · Node.js / Express 5 · Vue 3 · Axios · tough-cookie / CookieJar
+
+---
+
+## 📚 相关文档
+
+- [🚀 快速开始与安装指南](docs/快速开始.md)
+- [🎮 播放器交互设计与键盘焦点](docs/播放器交互设计.md)
+- [📐 产品设计与技术架构（早期方案）](docs/产品设计与技术架构.md)
+- [🔍 参考项目架构解析：hongguo-player](docs/hongguo-player-architecture.md)
+- [🔍 参考项目架构解析：hongguo-drama](docs/hongguo-drama-architecture.md)
+- [🔍 参考项目架构解析：hongguo-downloader（云端交付链路）](docs/hongguo-downloader-architecture.md)
+- [🧪 真机接口验证与方案报告](docs/验证与实现方案.md)
+- [🔐 hongguoTV 接口加密解密伪装学习笔记](docs/hongguoTV-接口加密解密伪装学习笔记.md)
+
+---
+
+## 💡 参考项目与致敬
+
+本项目在协议解析、媒体解密与交互设计上参考了社区优秀开源项目的实践：
+
+### 🔐 视频流解密与核心算法
+
+- [`zhangbaio/hongguo`](https://github.com/zhangbaio/hongguo)：红果协议解析与媒体解密研究，提供 CENC 解密与移动端协议参考
+- [`N3urda/hongguoTV`](https://github.com/N3urda/hongguoTV) / [`woshishiq1/drpys`](https://github.com/hjdhnx/drpy-node)：开源短剧爬虫与算法派生实践，提供 Spade-A 派生 AES 密钥计算逻辑参考
+- [`jackotom/hongguo-drama`](https://github.com/jackotom/hongguo-drama)：MP4 CENC 容器重写（消除 `sinf` 还原为 `avc1`/`hvc1`）与 SDK 取源物料参考
+- [`wxyzh/ffmpeg-bvc2`](https://github.com/wxyzh/ffmpeg-bvc2)：ByteVC2 解码补丁与构建方案参考
+- [`librempeg/librempeg`](https://github.com/librempeg/librempeg)：ByteVC2 解码支持，上述补丁的上游来源
+
+### 🖥️ 客户端产品与交互设计
+
+- [`yangbin1322/hongguo-player`](https://github.com/yangbin1322/hongguo-player)：第三方 macOS 客户端，提供 9:16 沉浸式竖屏观影与交互原型参考
+- [`guoguo996/hongguo-open-player`](https://github.com/guoguo996/hongguo-open-player)：本项目的基础版本
+
+### ☁️ 云端长任务与交付链路
+
+- [`parallelpan/hongguo-downloader`](https://github.com/parallelpan/hongguo-downloader)：公开的架构与工程实践文档（CC BY-NC 4.0，不含可执行源码），提供任务队列、下载与打包解耦、流式 ZIP 等设计参考；解析见 [架构解析](docs/hongguo-downloader-architecture.md)
+
+---
+
+## ⚖️ 免责声明
+
+1. **学习与技术交流**：本项目仅供个人学习、多媒体流处理与跨平台桌面应用开发技术交流，不用于任何商业用途。
+2. **实现来源**：项目的协议处理与媒体解密逻辑参考社区已开源的项目与公开技术资料。
+3. **内容来源与版权**：所有短剧音视频数据与元信息均实时请求自公开网络服务，本项目不提供、不存储、不分发任何音视频资源文件，请支持正版内容。
+4. **侵权与异议**：本项目尊重原创内容与知识产权。如权利人认为存在不当之处，可通过 Issue 联系作者，作者将在核实后及时删除或修改相关内容。
+
+## 📄 许可证
+
+本项目基于 [GPL-3.0](LICENSE) 许可证开源。
