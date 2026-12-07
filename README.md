@@ -105,10 +105,10 @@
 | --- | --- |
 | Node.js | 18 及以上（建议 20 LTS / 22 LTS） |
 | 包管理 | npm |
-| Python（仅源码运行） | Python 3，需包含 `requests`、`pycryptodome`、`unicorn`，用于 SDK 取源 Helper |
+| Python（推荐） | Python 3，需包含 `requests`、`pycryptodome`、`unicorn`，用于 SDK 取源 Helper；缺失时自动回落 App 取源通道 |
 | 网络 | 需可访问红果 / 番茄相关服务 |
 
-> Windows 正式安装包已内置 Python 运行时与取源物料，无需额外安装 Python。源码运行时如果自动探测不到可用 Python，可通过环境变量 `HONGGUO_SDK_PYTHON` 指定解释器路径。
+> 取源优先走 SDK Helper，失败后自动回落 App 通道。Windows 正式安装包已内置 Python 运行时与取源物料，无需额外安装；macOS 安装包暂未内置，没有可用 Python 或设置 `HONGGUO_SDK_PYTHON` 时会回落到 App 通道，取源成功率与稳定性较低。
 
 ### 源码运行
 
