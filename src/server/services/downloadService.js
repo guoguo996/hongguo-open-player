@@ -35,8 +35,8 @@ class DownloadService {
         // getBuffer 可注入以便单测；默认走 streamService 全量解密（background 让位播放）。
         // allowHevc=false：下载文件要被浏览器 <video> 直接播放，HEVC 在部分环境无法解码
         // （黑屏有声），统一走转码管线输出 H264（与流式播放 hevc=0 的兼容策略一致）。
-        this.getBuffer = options.getBuffer || ((vid, quality) =>
-            require('./streamService').getDecryptedBuffer(vid, quality, { background: true, allowHevc: false }));
+        this.getBuffer = options.getBuffer || ((vid, quality, opts = {}) =>
+            require('./streamService').getDecryptedBuffer(vid, quality, { background: true, allowHevc: false, ...opts }));
         this.jobs = new Map(); // series_id -> job
         this.chain = Promise.resolve(); // 全局串行：多个任务按提交顺序执行
         if (!options.skipPersist) this.restorePersisted();
@@ -191,7 +191,7 @@ class DownloadService {
     /**
      * 删除已下载分集文件。
      * @param {string} seriesId 剧集编号
-     * @param {number[]} [vidIndexes] 要删除的集号列表；缺省删除该剧全部已下载集
+     * @param {number[]} [vidIndexes] 要删除的集号列表；缺省 = 删除全部，整个任务记录一并移除
      * @returns {{ removed: number, missing: number }} removed=成功删除数，missing=文件本已不存在数
      */
     deleteEpisodes(seriesId, vidIndexes) {
@@ -218,25 +218,38 @@ class DownloadService {
             entry.file = '';
             entry.error = '';
         }
-        // 全部删完且任务不在进行中：移除任务记录，列表不再展示空卡片
-        const hasDone = [...job.episodes.values()].some(entry => entry.status === 'done');
-        const hasFailed = [...job.episodes.values()].some(entry => entry.status === 'failed');
-        if (!job.running && !job.paused && !hasDone && !hasFailed) {
+        if (!wanted) {
+            // 删除全部：整个任务记录一并移除（含未下载的待下载集），运行中的任务中止。
+            // 此前仅在"无剩余内容且未暂停"时移除记录，暂停中/纯待下载的任务卡片会永久残留
             if (!job.controller.signal.aborted) job.controller.abort(new Error('已全部删除'));
             this.jobs.delete(job.series_id);
-            // 空剧集目录顺手清理（rmSync recursive 在部分 Windows/Node 组合会崩进程，
-            // 改为手动清残余文件后 rmdir；目录清不掉也无害）
-            try {
-                for (const name of fs.readdirSync(job.dir)) {
-                    try { fs.unlinkSync(path.join(job.dir, name)); } catch (_) { /* 单个文件删不掉则跳过 */ }
-                }
-                fs.rmdirSync(job.dir);
-            } catch (_) { /* 目录非空或已消失则保留，无碍 */ }
-            logger.info('DownloadService', `《${job.series_title}》已下载内容全部删除，任务记录已移除`);
+            this.removeSeriesDir(job.dir);
+            logger.info('DownloadService', `《${job.series_title}》已删除全部内容，任务记录已移除`);
+        } else {
+            // 指定集删除：全部删完且任务不在进行中时移除空记录
+            const hasDone = [...job.episodes.values()].some(entry => entry.status === 'done');
+            const hasFailed = [...job.episodes.values()].some(entry => entry.status === 'failed');
+            if (!job.running && !job.paused && !hasDone && !hasFailed) {
+                if (!job.controller.signal.aborted) job.controller.abort(new Error('已全部删除'));
+                this.jobs.delete(job.series_id);
+                this.removeSeriesDir(job.dir);
+                logger.info('DownloadService', `《${job.series_title}》已下载内容全部删除，任务记录已移除`);
+            }
         }
         this.persistState();
         logger.info('DownloadService', `已删除下载文件: 《${job.series_title}》 removed=${removed} missing=${missing}${wanted ? ` 指定集=[${[...wanted].join(',')}]` : '（全部）'}`);
         return { removed, missing };
+    }
+
+    // 空剧集目录顺手清理（rmSync recursive 在部分 Windows/Node 组合会崩进程，
+    // 改为手动清残余文件后 rmdir；目录清不掉也无害）
+    removeSeriesDir(dir) {
+        try {
+            for (const name of fs.readdirSync(dir)) {
+                try { fs.unlinkSync(path.join(dir, name)); } catch (_) { /* 单个文件删不掉则跳过 */ }
+            }
+            fs.rmdirSync(dir);
+        } catch (_) { /* 目录非空或已消失则保留，无碍 */ }
     }
 
     /** 暂停：当前集解密完成后停下（无法中断单集内部解密，短剧集耗时可接受） */

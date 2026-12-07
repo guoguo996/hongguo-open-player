@@ -186,3 +186,27 @@ test('deleteEpisodes supports selective and delete-all with missing accounting',
     assert.equal(fs.existsSync(outDir), false, '空剧集目录应被清理');
     assert.equal(service.status().jobs.find(job => job.series_id === '77006'), undefined);
 });
+
+test('delete-all removes paused job record even with nothing downloaded', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-dl-out-'));
+    const service = new DownloadService({
+        getBuffer: async (vid) => Buffer.from(`mp4-${vid}`),
+        skipPersist: true,
+    });
+    service.enqueue({
+        seriesId: '77007', seriesTitle: '剧', dir,
+        episodes: [
+            { vid: '1000000000000000041', vid_index: 1, title: '一' },
+            { vid: '1000000000000000042', vid_index: 2, title: '二' },
+        ],
+    });
+    await service.chain;
+    // 模拟用户场景：任务暂停中、无任何已下载文件（0/N 全部待下载），
+    // 此前该状态下"删除全部"不满足移除条件，空卡片会永久残留
+    const job = service.jobs.get('77007');
+    job.paused = true;
+    for (const entry of job.episodes.values()) { entry.status = 'pending'; entry.file = ''; }
+    const result = service.deleteEpisodes('77007');
+    assert.equal(result.removed, 0);
+    assert.equal(service.status().jobs.find(item => item.series_id === '77007'), undefined, '暂停中的任务删除全部后记录应被移除');
+});
