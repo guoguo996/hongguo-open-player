@@ -30,6 +30,7 @@
           <button class="nav-item" :class="{ active: currentTab === 'cloud-likes' }" @click="switchTab('cloud-likes')">❤ 点赞记录</button>
           <button class="nav-item" :class="{ active: currentTab === 'cloud-favorites' }" @click="switchTab('cloud-favorites')">★ 收藏记录</button>
           <button class="nav-item" :class="{ active: currentTab === 'cloud-reserves' }" @click="switchTab('cloud-reserves')">📅 预约记录</button>
+          <button class="nav-item" :class="{ active: currentTab === 'downloads' }" @click="switchTab('downloads')">📥 下载列表</button>
         </nav>
       </div>
 
@@ -135,7 +136,7 @@
     <!-- 主体内容区域 -->
     <main class="app-main">
       <!-- 快捷搜索推荐标签 -->
-      <section v-if="viewMode === 'catalog' && !isCloudTab && currentTab !== 'history' && currentTab !== 'recommend'" class="chips-bar">
+      <section v-if="viewMode === 'catalog' && !isCloudTab && currentTab !== 'history' && currentTab !== 'recommend' && currentTab !== 'downloads'" class="chips-bar">
         <span class="chips-label">热门搜索：</span>
         <button v-for="tag in hotTags" :key="tag" class="chip-item" @click="quickSearch(tag)">{{ tag }}</button>
       </section>
@@ -178,8 +179,78 @@
 
       <!-- 剧集卡片网格列表 -->
       <div v-if="viewMode === 'catalog' && currentTab !== 'recommend'" class="catalog-container">
+        <!-- 下载列表标签：按任务完整展示下载信息与已下载集数（点击本地直连播放） -->
+        <template v-if="currentTab === 'downloads'">
+          <div v-if="!downloadJobs.length" class="empty-state">
+            <span class="empty-icon">📥</span>
+            <h3>暂无下载任务</h3>
+            <p>播放短剧时在右侧「下载」面板提交批量下载，任务会出现在这里</p>
+          </div>
+          <div v-else class="download-job-list">
+            <div v-for="job in downloadJobs" :key="job.series_id" class="download-job-card">
+              <div class="download-job-head">
+                <h4 class="download-job-title" :title="'打开《' + job.series_title + '》'" @click="openDownloadJobTheater(job)">{{ job.series_title }}</h4>
+                <span class="download-job-status" :class="jobStatusClass(job)">{{ jobStatusLabel(job) }}</span>
+                <span class="download-job-count">已下载 {{ jobDoneCount(job) }} / {{ job.episodes.length }}</span>
+                <span v-if="jobFailedCount(job)" class="download-failed-count">失败 {{ jobFailedCount(job) }}</span>
+                <span class="download-head-actions">
+                  <button
+                    v-if="jobDoneEpisodes(job).length && selectingJobId !== job.series_id"
+                    type="button"
+                    class="download-cancel-btn"
+                    @click="startSelectDelete(job)"
+                  >选择删除</button>
+                  <button
+                    v-if="jobDoneEpisodes(job).length"
+                    type="button"
+                    class="download-cancel-btn download-delete-btn"
+                    @click="askDeleteAll(job)"
+                  >{{ deleteConfirmId === job.series_id ? '确认删除？' : '全部删除' }}</button>
+                  <template v-if="selectingJobId === job.series_id">
+                    <button type="button" class="download-cancel-btn download-delete-btn" @click="confirmDeleteSelected(job)">删除所选({{ deleteSelected.size }})</button>
+                    <button type="button" class="download-cancel-btn" @click="cancelSelectDelete()">取消选择</button>
+                  </template>
+                  <template v-if="jobHasPending(job) || job.running">
+                    <button v-if="job.running" type="button" class="download-cancel-btn" @click="pauseBatchDownload(job.series_id)">暂停</button>
+                    <button v-else-if="job.paused" type="button" class="download-cancel-btn download-resume-btn" @click="resumeBatchDownload(job.series_id)">继续下载</button>
+                    <button type="button" class="download-cancel-btn" @click="cancelBatchDownload(job.series_id)">取消</button>
+                  </template>
+                </span>
+              </div>
+              <div class="download-progress-bar">
+                <div class="download-progress-fill" :style="{ width: jobProgressPercent(job) + '%' }"></div>
+              </div>
+              <div class="download-job-meta">
+                <span v-if="job.running && job.current_index">正在下载：第 {{ job.current_index }} 集</span>
+                <span>清晰度：{{ job.quality }}</span>
+                <span>格式：{{ job.small_format ? '原始（小文件）' : 'H264 兼容' }}</span>
+                <span class="download-dir-line" :title="job.dir">保存到：{{ job.dir }}</span>
+              </div>
+              <div v-if="jobDoneEpisodes(job).length" class="download-done-list">
+                <div class="download-done-title">
+                  {{ selectingJobId === job.series_id ? '点击集数选择要删除的文件（再次点击取消选择）' : '已下载集数（点击播放，' + jobDoneEpisodes(job).length + ' 集）' }}
+                </div>
+                <div class="download-done-grid">
+                  <button
+                    v-for="ep in jobDoneEpisodes(job)"
+                    :key="ep.vid_index"
+                    type="button"
+                    class="download-done-item"
+                    :class="{
+                      active: selectingJobId !== job.series_id && activeSeries?.series_id === job.series_id && ep.vid_index === activeEpisodeIndex,
+                      selected: selectingJobId === job.series_id && deleteSelected.has(ep.vid_index),
+                    }"
+                    :title="selectingJobId === job.series_id ? ('选择删除: ' + ep.file) : ('播放本地文件: ' + ep.file)"
+                    @click="onDoneItemClick(job, ep)"
+                  >{{ ep.vid_index }}</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </template>
+
         <!-- 云端记录标签（播放/点赞/收藏/预约）：复用账号记录列表 -->
-        <template v-if="isCloudTab">
+        <template v-else-if="isCloudTab">
           <div v-if="!account.logged_in" class="empty-state">
             <span class="empty-icon">🔐</span>
             <h3>登录后查看云端记录</h3>
@@ -522,23 +593,31 @@
             </div>
           </div>
 
-          <!-- 侧边栏视图切换 Tab: [选集] vs [📚 系列全季] (仅当有多季短剧时展示) -->
-          <div v-if="relatedSeasons.length > 1" class="sidebar-view-tabs">
-            <button 
+          <!-- 侧边栏视图切换 Tab: [选集] vs [📚 系列全季] vs [下载] -->
+          <div class="sidebar-view-tabs">
+            <button
               type="button"
-              class="sidebar-view-tab" 
+              class="sidebar-view-tab"
               :class="{ active: sidebarTab === 'episodes' }"
               @click="sidebarTab = 'episodes'"
             >
               <span>选集 ({{ activeEpisodes.length }})</span>
             </button>
-            <button 
+            <button
               type="button"
-              class="sidebar-view-tab" 
+              class="sidebar-view-tab"
               :class="{ active: sidebarTab === 'seasons' }"
               @click="sidebarTab = 'seasons'"
             >
-              <span>📚 系列全季 ({{ relatedSeasons.length }})</span>
+              <span>系列全季 ({{ relatedSeasons.length }})</span>
+            </button>
+            <button
+              type="button"
+              class="sidebar-view-tab"
+              :class="{ active: sidebarTab === 'downloads' }"
+              @click="switchSidebarTab('downloads')"
+            >
+              <span>📥 下载</span>
             </button>
           </div>
 
@@ -604,6 +683,102 @@
                     <span v-if="season.social_info?.hot_text" class="season-item-hot">🔥 {{ season.social_info.hot_text }}</span>
                     <span v-if="season.social_info?.rating" class="season-item-rating">⭐ {{ season.social_info.rating }}</span>
                   </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 模式三: 批量下载面板 -->
+          <div v-show="sidebarTab === 'downloads'" class="sidebar-download-panel">
+            <!-- 批量范围：从当前集向后 200 / 400 集 / 到最后一集 / 自定义数量 -->
+            <div class="episode-group-tabs download-range-tabs">
+              <button
+                v-for="opt in downloadRangeOptions"
+                :key="opt.key"
+                type="button"
+                class="group-tab-item"
+                :class="{ active: downloadRange === opt.key }"
+                @click="downloadRange = opt.key"
+              >{{ opt.label }}</button>
+              <input
+                type="number"
+                min="1"
+                class="group-tab-item download-custom-input"
+                :class="{ active: downloadRange === 'custom' }"
+                v-model.number="downloadCustomCount"
+                placeholder="自定义"
+                title="输入要下载的集数，从当前集（或第一集）向后计算"
+                @focus="downloadRange = 'custom'"
+              />
+            </div>
+
+            <label class="download-include-watched">
+              <input type="checkbox" v-model="downloadFromFirst" />
+              <span>从第一集开始</span>
+            </label>
+
+            <label class="download-include-watched">
+              <input type="checkbox" v-model="downloadSmallFormat" />
+              <span>小文件格式（体积更小，部分设备可能黑屏）</span>
+            </label>
+
+            <div class="download-summary">
+              将下载 <b>{{ downloadSelection.length }}</b> 集<span v-if="downloadSelection.length">（第 {{ downloadSelection[0].vid_index }} ~ 第 {{ downloadSelection[downloadSelection.length - 1].vid_index }} 集）</span>
+              <span class="download-quality-hint">清晰度跟随当前设置（{{ qualityLabel }}）</span>
+            </div>
+
+            <button
+              type="button"
+              class="download-start-btn"
+              :disabled="!downloadSelection.length || downloadStarting || currentDownloadJob?.running"
+              @click="startBatchDownload"
+            >
+              {{ downloadStarting ? '正在提交…' : (currentDownloadJob?.running ? '下载进行中…' : '开始下载') }}
+            </button>
+
+            <div v-if="currentDownloadJob" class="download-progress-card">
+              <div class="download-progress-head">
+                <span>已下载 {{ downloadDoneCount }} / {{ currentDownloadJob.episodes.length }}</span>
+                <span v-if="currentDownloadJob.paused && !currentDownloadJob.running" class="download-paused-tag">已暂停</span>
+                <span v-if="downloadFailedCount" class="download-failed-count">失败 {{ downloadFailedCount }}</span>
+                <span class="download-head-actions">
+                  <template v-if="downloadHasPending || currentDownloadJob.running">
+                    <button
+                      v-if="currentDownloadJob.running"
+                      type="button"
+                      class="download-cancel-btn"
+                      @click="pauseBatchDownload()"
+                    >暂停</button>
+                    <button
+                      v-else-if="currentDownloadJob.paused"
+                      type="button"
+                      class="download-cancel-btn download-resume-btn"
+                      @click="resumeBatchDownload()"
+                    >继续下载</button>
+                    <button type="button" class="download-cancel-btn" @click="cancelBatchDownload()">取消</button>
+                  </template>
+                  <span v-else class="download-done-tag">已完成</span>
+                </span>
+              </div>
+              <div class="download-progress-bar">
+                <div class="download-progress-fill" :style="{ width: downloadProgressPercent + '%' }"></div>
+              </div>
+              <div v-if="currentDownloadJob.current_index" class="download-current">正在下载：第 {{ currentDownloadJob.current_index }} 集</div>
+              <div class="download-dir-line" :title="currentDownloadJob.dir">保存到：{{ currentDownloadJob.dir }}</div>
+
+              <!-- 已下载集数列表：点击直接播放本地文件（免解密秒开） -->
+              <div v-if="downloadDoneEpisodes.length" class="download-done-list">
+                <div class="download-done-title">已下载集数（点击播放）</div>
+                <div class="download-done-grid">
+                  <button
+                    v-for="ep in downloadDoneEpisodes"
+                    :key="ep.vid_index"
+                    type="button"
+                    class="download-done-item"
+                    :class="{ active: ep.vid_index === activeEpisodeIndex }"
+                    :title="'播放本地文件: ' + ep.file"
+                    @click="playDownloadedEpisode(ep)"
+                  >{{ ep.vid_index }}</button>
                 </div>
               </div>
             </div>
@@ -1090,6 +1265,14 @@
               <span class="settings-nav-icon">⌨️</span>
               <span class="settings-nav-label">快捷键</span>
             </button>
+            <button
+              class="settings-nav-item"
+              :class="{ active: settingsTab === 'download' }"
+              @click="switchSettingsTab('download')"
+            >
+              <span class="settings-nav-icon">📥</span>
+              <span class="settings-nav-label">下载</span>
+            </button>
           </aside>
           <!-- 右侧设置内容 -->
           <div class="settings-modal-body">
@@ -1128,6 +1311,31 @@
                 <p class="setting-tip">建议使用 Ctrl / Alt + 字母数字，或 F1 ~ F12 功能键。快捷键全局注册，可能与其他软件冲突；若设置失败请换一个组合键。</p>
               </template>
               <p v-else class="setting-tip">全局快捷键（老板键）仅在桌面客户端中可用。</p>
+            </section>
+            <section v-else-if="settingsTab === 'download'" class="settings-section">
+              <h4 class="settings-section-title">下载</h4>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">下载保存目录</div>
+                  <div class="setting-desc">批量下载的 MP4 保存位置；未设置时桌面端首次下载会弹出目录选择</div>
+                </div>
+                <div class="setting-control">
+                  <template v-if="desktopSupport">
+                    <button type="button" class="download-dir-btn" @click="chooseDownloadDir">{{ downloadDirPref || '选择目录' }}</button>
+                  </template>
+                  <template v-else>
+                    <input
+                      v-model="downloadDirInput"
+                      class="download-dir-input"
+                      type="text"
+                      placeholder="输入绝对路径，留空使用默认目录"
+                      aria-label="下载保存目录"
+                    />
+                    <button type="button" class="download-dir-btn" @click="saveDownloadDirInput">保存</button>
+                  </template>
+                </div>
+              </div>
+              <p class="setting-tip">Web 模式留空时保存到应用数据目录的 downloads 子目录。</p>
             </section>
           </div>
         </div>

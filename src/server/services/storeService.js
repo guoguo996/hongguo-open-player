@@ -134,6 +134,10 @@ class StoreService {
     if (['0.75', '1.0', '1.25', '1.5', '2.0'].includes(value.playbackRate)) valid.playbackRate = value.playbackRate;
     if (['contain', 'cover'].includes(value.fitMode)) valid.fitMode = value.fitMode;
     if (['auto', '1080p', '720p', '540p', '480p', '360p'].includes(value.videoQuality)) valid.videoQuality = value.videoQuality;
+    // 批量下载保存目录：桌面端由目录选择对话框写入，Web 端可为空（服务端落默认目录）
+    if (typeof value.downloadDir === 'string' && value.downloadDir.trim() && value.downloadDir.length <= 500) {
+        valid.downloadDir = value.downloadDir.trim();
+    }
     return valid;
   }
 

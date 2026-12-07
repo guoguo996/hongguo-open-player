@@ -2,11 +2,13 @@
 const express = require('express');
 const http = require('node:http');
 const path = require('path');
+const fsSync = require('node:fs');
 const { randomBytes } = require('node:crypto');
 const sessionToken = randomBytes(32).toString('hex');
 const dramaService = require('./services/dramaService');
 const streamService = require('./services/streamService');
 const storeService = require('./services/storeService');
+const downloadService = require('./services/downloadService');
 const logger = require('./services/logger');
 const { isValidVid } = require('./native/vid-format');
 const { normalizeDownloadQuality } = require('./native/download-quality');
@@ -73,7 +75,8 @@ app.use((req, res, next) => {
   }
   next();
 });
-app.use(express.json({ limit: '64kb' }));
+// 请求体限制放宽到 1MB：批量下载会一次携带整季数百集的 vid/标题列表
+app.use(express.json({ limit: '1mb' }));
 
 // 静态前端资源目录
 const clientDir = path.join(__dirname, '../client');
@@ -81,6 +84,9 @@ app.use(express.static(clientDir));
 
 function sendApiError(res, error) {
   const status = error.status >= 400 && error.status < 600 ? error.status : 500;
+  if (error.type === 'entity.too.large') {
+    return res.status(413).json({ error: '请求数据超过大小限制，请减少单次提交的集数' });
+  }
   const messages = {
     RATE_LIMIT_COOLDOWN: '上游风控冷却中，请稍候自动重试',
     EMPTY_RESPONSE: '上游接口返回空响应，请尝试点击右上角菜单中的“生成新的设备ID”后重试',
@@ -506,6 +512,73 @@ app.post('/api/prefetch/:vid', (req, res) => {
 app.get('/api/stream/:vid', (req, res) => {
   const { vid } = req.params;
   streamService.handleStream(req, res, vid);
+});
+
+/**
+ * 5.5 批量下载：选集解密为明文 MP4 落盘（前 200 / 前 400 / 全部）。
+ * 目录优先级：请求 dir > 偏好 downloadDir > 数据目录 downloads/ 兜底。
+ */
+app.get('/api/downloads', (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json(downloadService.status());
+});
+app.post('/api/downloads', async (req, res) => {
+  try {
+    res.json(downloadService.enqueue({
+      seriesId: req.body?.series_id,
+      seriesTitle: req.body?.series_title,
+      quality: req.body?.quality,
+      dir: req.body?.dir,
+      episodes: req.body?.episodes,
+      // small_format=true：保留原始 HEVC（文件小）；默认 false 转码 H264（全兼容）
+      smallFormat: req.body?.small_format === true,
+    }));
+  } catch (err) { sendApiError(res, err); }
+});
+app.post('/api/downloads/cancel', (req, res) => {
+  const seriesId = String(req.body?.series_id || '');
+  if (!/^\d{1,30}$/.test(seriesId)) return res.status(400).json({ error: '无效的剧集编号' });
+  res.json({ canceled: downloadService.cancel(seriesId) });
+});
+app.post('/api/downloads/pause', (req, res) => {
+  const seriesId = String(req.body?.series_id || '');
+  if (!/^\d{1,30}$/.test(seriesId)) return res.status(400).json({ error: '无效的剧集编号' });
+  res.json({ paused: downloadService.pause(seriesId) });
+});
+app.post('/api/downloads/resume', (req, res) => {
+  const seriesId = String(req.body?.series_id || '');
+  if (!/^\d{1,30}$/.test(seriesId)) return res.status(400).json({ error: '无效的剧集编号' });
+  res.json({ resumed: downloadService.resume(seriesId) });
+});
+// 删除已下载分集：body.vid_indexes 缺省 = 删除该剧全部已下载集
+app.post('/api/downloads/delete', (req, res) => {
+  const seriesId = String(req.body?.series_id || '');
+  if (!/^\d{1,30}$/.test(seriesId)) return res.status(400).json({ error: '无效的剧集编号' });
+  const indexes = Array.isArray(req.body?.vid_indexes) ? req.body.vid_indexes : undefined;
+  if (indexes && (indexes.length > 2000 || indexes.some(n => !Number.isInteger(Number(n)) || Number(n) < 1))) {
+    return res.status(400).json({ error: '无效的集号列表' });
+  }
+  try {
+    res.json(downloadService.deleteEpisodes(seriesId, indexes));
+  } catch (error) {
+    res.status(error?.status || 500).json({ error: error?.message || '删除失败' });
+  }
+});
+// 已下载集数本地直连播放：sendFile 原生支持 Range，<video> 拖动进度条可用
+app.get('/api/downloads/file/:seriesId/:vidIndex', (req, res) => {
+  const seriesId = String(req.params.seriesId || '');
+  const vidIndex = Number(req.params.vidIndex);
+  if (!/^\d{1,30}$/.test(seriesId) || !Number.isInteger(vidIndex) || vidIndex < 1) {
+    return res.status(400).json({ error: '无效的下载文件参数' });
+  }
+  const job = downloadService.status().jobs.find(item => item.series_id === seriesId);
+  const entry = job?.episodes?.find(item => item.vid_index === vidIndex);
+  if (!entry || entry.status !== 'done' || !entry.file || !fsSync.existsSync(entry.file)) {
+    return res.status(404).json({ error: '本地文件不存在或尚未下载完成' });
+  }
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Cache-Control', 'no-store');
+  res.sendFile(entry.file);
 });
 
 /**

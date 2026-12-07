@@ -6,5 +6,7 @@ contextBridge.exposeInMainWorld('hongguoDesktop', {
   // 读取桌面设置（老板键等）
   getSettings: () => ipcRenderer.invoke('settings:get'),
   // 设置老板键（传入 Electron 快捷键字符串，传 null 清除）
-  setBossKey: (accelerator) => ipcRenderer.invoke('settings:setBossKey', accelerator)
+  setBossKey: (accelerator) => ipcRenderer.invoke('settings:setBossKey', accelerator),
+  // 选择批量下载保存目录（原生文件夹选择对话框，取消返回 null）
+  chooseDownloadDir: () => ipcRenderer.invoke('downloads:chooseDir')
 });

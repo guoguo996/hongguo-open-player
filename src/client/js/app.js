@@ -376,17 +376,22 @@ const app = createApp({
     let preferencesQueue = Promise.resolve();
     function savePreferences(values) {
       Object.keys(values).forEach(key => changedPreferences.add(key));
-      preferencesQueue = preferencesQueue.then(async () => {
+      // 返回任务 Promise：依赖偏好先落盘的请求（如批量下载携带目录）可 await，
+      // 避免后续请求先于偏好写入到达服务端造成竞态。
+      const task = preferencesQueue.then(async () => {
         const response = await fetch('/api/preferences', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(values) });
         if (!response.ok) throw new Error('保存失败');
       }).catch(() => notify('播放器设置保存失败'));
+      preferencesQueue = task;
+      return task;
     }
     async function loadPreferences() {
       try {
         const response = await fetch('/api/preferences');
         if (!response.ok) throw new Error('读取失败');
         const prefs = await response.json();
-        const refs = { danmakuEnabled, danmakuRows, danmakuOpacity, danmakuFontSize, danmakuSpeed, danmakuLikesPriority, volume, isMuted, playbackRate, fitMode,videoQuality };
+        // 键名须与服务端偏好键一致：downloadDir → downloadDirPref（键名不同需显式映射）
+        const refs = { danmakuEnabled, danmakuRows, danmakuOpacity, danmakuFontSize, danmakuSpeed, danmakuLikesPriority, volume, isMuted, playbackRate, fitMode, videoQuality, downloadDir: downloadDirPref };
         for (const [key, value] of Object.entries(prefs)) {
           if (refs[key] && !changedPreferences.has(key)) refs[key].value = value;
         }
@@ -1489,9 +1494,15 @@ const app = createApp({
     }
 
     // 当前播放直链 (通过本地边下边解代理)
+    // 本地直连播放：播放已下载集数时置为该集 vid_index，currentStreamUrl 改指
+    // 本地文件路由；切到非已下载集（手动或自动连播）时自动回退流式通道。
+    const localPlaybackIndex = ref(null);
     const currentStreamUrl = computed(() => {
       const ep = activeEpisodes.value.find(e => e.vid_index === activeEpisodeIndex.value);
       if (!ep || !ep.vid) return '';
+      if (localPlaybackIndex.value === activeEpisodeIndex.value) {
+        return `/api/downloads/file/${encodeURIComponent(activeSeries.value?.series_id || '')}/${activeEpisodeIndex.value}`;
+      }
       // 计算后续分集便于服务端批量拉取与无感预加载
       const nextEp1 = activeEpisodes.value.find(e => e.vid_index === activeEpisodeIndex.value + 1);
       const nextEp2 = activeEpisodes.value.find(e => e.vid_index === activeEpisodeIndex.value + 2);
@@ -1806,6 +1817,10 @@ const app = createApp({
         // 云端记录标签：不走目录加载，直接拉对应账号记录（未登录时主区域显示登录门槛）。
         const kind = CLOUD_TAB_KIND[tab];
         if (account.value.logged_in) loadAccountRecords(kind);
+      } else if (tab === 'downloads') {
+        // 下载列表标签：拉任务快照并开启轮询
+        refreshDownloadJobs();
+        ensureDownloadPolling();
       } else if (tab === 'recommend') {
         loadRecommend();
       } else {
@@ -2210,6 +2225,321 @@ const app = createApp({
       return openTheater(season);
     }
 
+    // ================= 批量下载面板 =================
+    // 范围（后 200/400/到最后一集）默认从当前播放集起算，勾选「从第一集开始」
+    // 则从第 1 集起算；清晰度跟随当前设置。
+    // 目录：桌面端首次下载弹原生对话框选择（偏好持久化）；Web 模式走服务端默认目录。
+    const downloadRange = ref('200');
+    const downloadFromFirst = ref(false);
+    const downloadCustomCount = ref(50); // 自定义下载集数（输入框）
+    const downloadSmallFormat = ref(false); // 勾选=保留原始 HEVC（文件小）；默认转码 H264（全兼容）
+    const downloadStarting = ref(false);
+    const downloadJobs = ref([]); // /api/downloads 轮询快照
+    const downloadDirPref = ref('');
+    const downloadDirInput = ref('');
+    let downloadPollTimer = null;
+
+    const downloadRangeOptions = [
+      { key: '200', label: '后200集' },
+      { key: '400', label: '后400集' },
+      { key: 'all', label: '全部下载' },
+    ];
+
+    const downloadRangeEpisodes = computed(() => {
+      const list = activeEpisodes.value;
+      if (!list.length) return [];
+      // 起点：默认当前播放集（vid_index 定位，找不到时取第一集），勾选后从第 1 集起
+      const startIndex = downloadFromFirst.value ? 1 : activeEpisodeIndex.value;
+      const pos = list.findIndex(ep => ep.vid_index === startIndex);
+      const from = pos >= 0 ? pos : 0;
+      // 数量：后200/400/自定义输入/到最后一集；自定义输入非法时按 0 处理（提交前校验提示）
+      let limit;
+      if (downloadRange.value === 'all') limit = list.length;
+      else if (downloadRange.value === 'custom') limit = Math.max(0, Math.floor(Number(downloadCustomCount.value) || 0));
+      else limit = Number(downloadRange.value);
+      return list.slice(from, from + limit);
+    });
+    const downloadSelection = computed(() => downloadRangeEpisodes.value);
+
+    const currentDownloadJob = computed(() =>
+      downloadJobs.value.find(job => job.series_id === activeSeries.value?.series_id) || null);
+    const downloadDoneCount = computed(() =>
+      (currentDownloadJob.value?.episodes || []).filter(ep => ep.status === 'done').length);
+    const downloadFailedCount = computed(() =>
+      (currentDownloadJob.value?.episodes || []).filter(ep => ep.status === 'failed').length);
+    const downloadProgressPercent = computed(() => {
+      const job = currentDownloadJob.value;
+      if (!job?.episodes?.length) return 0;
+      const finished = job.episodes.filter(ep => ep.status !== 'pending').length;
+      return Math.round((finished / job.episodes.length) * 100);
+    });
+
+    function switchSidebarTab(tab) {
+      sidebarTab.value = tab;
+      if (tab === 'downloads') refreshDownloadJobs();
+    }
+
+    async function refreshDownloadJobs() {
+      try {
+        const response = await fetch('/api/downloads');
+        if (!response.ok) return;
+        const data = await response.json();
+        downloadJobs.value = Array.isArray(data?.jobs) ? data.jobs : [];
+      } catch (_) { /* 轮询失败保持上次快照 */ }
+    }
+
+    async function startBatchDownload() {
+      const eps = downloadSelection.value;
+      if (!eps.length || !activeSeries.value) return;
+      if (downloadRange.value === 'custom' && !(Number(downloadCustomCount.value) >= 1)) {
+        notify('请输入有效的自定义下载集数（≥1）');
+        return;
+      }
+      // 首次下载：桌面端弹出原生目录选择框（取消则不下载），选择后持久化为偏好
+      let dir = downloadDirPref.value || '';
+      if (desktopSupport && !dir) {
+        try { dir = await window.hongguoDesktop.chooseDownloadDir(); } catch (_) { dir = null; }
+        if (!dir) return;
+        downloadDirPref.value = dir;
+        downloadDirInput.value = dir;
+        // 等偏好写盘完成再提交任务，避免服务端读到空偏好回退默认目录（竞态）
+        await savePreferences({ downloadDir: dir });
+      }
+      downloadStarting.value = true;
+      try {
+        const response = await fetch('/api/downloads', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            series_id: activeSeries.value.series_id,
+            series_title: activeSeries.value.series_title,
+            quality: videoQuality.value || 'auto',
+            small_format: downloadSmallFormat.value === true,
+            // 目录随请求携带：首次选择的目录立即生效，不依赖偏好读取时序
+            ...(dir ? { dir } : {}),
+            episodes: eps.map(ep => ({ vid: ep.vid, vid_index: ep.vid_index, title: ep.title })),
+          }),
+        });
+        if (!response.ok) {
+          const data = await response.json().catch(() => ({}));
+          throw new Error(data.error || `HTTP ${response.status}`);
+        }
+        notify(`已提交下载任务（${eps.length} 集），可在本面板查看进度`);
+        await refreshDownloadJobs();
+      } catch (err) {
+        notify('下载提交失败: ' + err.message);
+      } finally {
+        downloadStarting.value = false;
+      }
+    }
+
+    async function cancelBatchDownload(seriesId) {
+      // 防御 Vue 事件对象被误当参数（模板漏写调用括号时）：只接受字符串/数字
+      const arg = typeof seriesId === 'string' || typeof seriesId === 'number' ? String(seriesId) : '';
+      const id = arg || currentDownloadJob.value?.series_id || activeSeries.value?.series_id;
+      if (!id) return;
+      try {
+        await fetch('/api/downloads/cancel', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ series_id: id }),
+        });
+        await refreshDownloadJobs();
+      } catch (_) { notify('取消下载失败，请重试'); }
+    }
+
+    // 暂停：当前集解密完成后停下（单集内部不可中断，短剧集耗时可接受）
+    async function pauseBatchDownload(seriesId) {
+      const arg = typeof seriesId === 'string' || typeof seriesId === 'number' ? String(seriesId) : '';
+      const id = arg || currentDownloadJob.value?.series_id;
+      if (!id) return;
+      try {
+        await fetch('/api/downloads/pause', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ series_id: id }),
+        });
+        await refreshDownloadJobs();
+      } catch (_) { notify('暂停失败，请重试'); }
+    }
+
+    // 继续：唤醒暂停任务跑剩余集数（已落盘文件自动跳过）
+    async function resumeBatchDownload(seriesId) {
+      const arg = typeof seriesId === 'string' || typeof seriesId === 'number' ? String(seriesId) : '';
+      const id = arg || currentDownloadJob.value?.series_id;
+      if (!id) return;
+      try {
+        await fetch('/api/downloads/resume', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ series_id: id }),
+        });
+        await refreshDownloadJobs();
+      } catch (_) { notify('恢复下载失败，请重试'); }
+    }
+
+    // 任务是否仍有待下载集（完成后隐藏暂停/取消按钮，保留播放列表）
+    const downloadHasPending = computed(() =>
+      (currentDownloadJob.value?.episodes || []).some(ep => ep.status === 'pending'));
+    const downloadDoneEpisodes = computed(() =>
+      (currentDownloadJob.value?.episodes || []).filter(ep => ep.status === 'done'));
+
+    // 点击已下载集数：本地文件直连播放（跳过流式解密管线，秒开）
+    function playDownloadedEpisode(ep) {
+      if (!activeSeries.value) return;
+      const group = episodeGroups.value.find(g => ep.vid_index >= g.start && ep.vid_index <= g.end);
+      if (group) currentGroup.value = group;
+      if (activeEpisodeIndex.value === ep.vid_index) {
+        // 同集重复点击：URL 未变化，手动重载本地文件
+        localPlaybackIndex.value = ep.vid_index;
+        if (videoEl.value) {
+          videoEl.value.load();
+          videoEl.value.play().catch(() => {});
+        }
+        return;
+      }
+      switchEpisode(ep);
+    }
+
+    // ── 下载列表页（主导航「下载列表」标签）：按任务完整展示下载信息 ──
+    const jobDoneCount = job => (job.episodes || []).filter(ep => ep.status === 'done').length;
+    const jobFailedCount = job => (job.episodes || []).filter(ep => ep.status === 'failed').length;
+    const jobPendingCount = job => (job.episodes || []).filter(ep => ep.status === 'pending').length;
+    const jobProgressPercent = job => {
+      const total = (job.episodes || []).length;
+      if (!total) return 0;
+      return Math.round((job.episodes.filter(ep => ep.status !== 'pending').length / total) * 100);
+    };
+    // 状态标签：下载中 > 已暂停 > 失败 > 已完成 > 已取消
+    const jobStatusLabel = job => {
+      if (job.running) return '下载中';
+      if (job.paused) return '已暂停';
+      if (jobFailedCount(job)) return `${jobFailedCount(job)} 集失败`;
+      if (jobPendingCount(job)) return '等待中';
+      if ((job.episodes || []).some(ep => ep.status === 'canceled')) return '已取消';
+      return '已完成';
+    };
+    const jobStatusClass = job => {
+      if (job.running) return 'running';
+      if (job.paused) return 'paused';
+      if (jobFailedCount(job)) return 'failed';
+      if (jobPendingCount(job)) return 'waiting';
+      return 'done';
+    };
+    const jobHasPending = job => jobPendingCount(job) > 0;
+    const jobDoneEpisodes = job => (job.episodes || []).filter(ep => ep.status === 'done');
+
+    // 从下载列表点播本地文件：非当前剧先打开剧场，再对目标集本地直连
+    let pendingLocalPlayback = null;
+    async function playDownloadedFromList(job, ep) {
+      if (activeSeries.value?.series_id === job.series_id && activeEpisodes.value.length) {
+        playDownloadedEpisode(ep);
+        return;
+      }
+      pendingLocalPlayback = { seriesId: String(job.series_id), vidIndex: ep.vid_index };
+      try {
+        await openTheater(
+          { series_id: job.series_id, series_title: job.series_title },
+          { episodeIndex: ep.vid_index },
+        );
+      } finally {
+        pendingLocalPlayback = null;
+      }
+    }
+
+    // 点击剧名：打开该剧剧场（不指定集数，按云端进度/第一集续播）
+    async function openDownloadJobTheater(job) {
+      await openTheater({ series_id: job.series_id, series_title: job.series_title });
+    }
+
+    // ── 删除功能：全部删除（两段确认）与选择删除 ──
+    const deleteConfirmId = ref(''); // 全部删除两段确认中的任务 id（5 秒内再点一次才执行）
+    let deleteConfirmTimer = null;
+    const selectingJobId = ref(''); // 处于"选择删除"模式的任务 id
+    const deleteSelected = ref(new Set()); // 选中的待删集号
+
+    function startSelectDelete(job) {
+      selectingJobId.value = job.series_id;
+      deleteSelected.value = new Set();
+      deleteConfirmId.value = '';
+    }
+    function cancelSelectDelete() {
+      selectingJobId.value = '';
+      deleteSelected.value = new Set();
+    }
+    function toggleDeleteSelect(ep) {
+      const next = new Set(deleteSelected.value);
+      if (next.has(ep.vid_index)) next.delete(ep.vid_index); else next.add(ep.vid_index);
+      deleteSelected.value = next;
+    }
+    // 已下载集点击分发：选择删除模式 → 切换选中；否则本地直连播放
+    function onDoneItemClick(job, ep) {
+      if (selectingJobId.value === job.series_id) toggleDeleteSelect(ep);
+      else playDownloadedFromList(job, ep);
+    }
+    function askDeleteAll(job) {
+      if (deleteConfirmId.value === job.series_id) {
+        clearTimeout(deleteConfirmTimer);
+        deleteConfirmId.value = '';
+        return doDeleteEpisodes(job, null);
+      }
+      deleteConfirmId.value = job.series_id;
+      clearTimeout(deleteConfirmTimer);
+      deleteConfirmTimer = setTimeout(() => { deleteConfirmId.value = ''; }, 5000);
+    }
+    async function doDeleteEpisodes(job, vidIndexes) {
+      try {
+        const response = await fetch('/api/downloads/delete', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ series_id: job.series_id, ...(vidIndexes ? { vid_indexes: vidIndexes } : {}) }),
+        });
+        if (!response.ok) {
+          const data = await response.json().catch(() => ({}));
+          throw new Error(data.error || `HTTP ${response.status}`);
+        }
+        const data = await response.json();
+        notify(`已删除 ${data.removed} 个文件${data.missing ? `（${data.missing} 个本已不存在）` : ''}`);
+        // 正在本地直连播放的集被删除时回退流式通道
+        if (localPlaybackIndex.value !== null && activeSeries.value?.series_id === job.series_id
+          && (!vidIndexes || vidIndexes.includes(activeEpisodeIndex.value))) {
+          localPlaybackIndex.value = null;
+        }
+        cancelSelectDelete();
+        await refreshDownloadJobs();
+      } catch (err) { notify('删除失败: ' + err.message); }
+    }
+    function confirmDeleteSelected(job) {
+      const indexes = [...deleteSelected.value];
+      if (!indexes.length) { notify('请先点击集数选择要删除的文件'); return; }
+      return doDeleteEpisodes(job, indexes);
+    }
+
+    // 下载任务存在或面板/下载列表页打开期间每 2.5 秒轮询一次进度
+    function ensureDownloadPolling() {
+      if (downloadPollTimer) return;
+      downloadPollTimer = setInterval(() => {
+        const active = downloadJobs.value.some(job => job.running)
+          || sidebarTab.value === 'downloads'
+          || currentTab.value === 'downloads';
+        if ((viewMode.value === 'theater' || currentTab.value === 'downloads') && active) refreshDownloadJobs();
+      }, 2500);
+    }
+
+    function chooseDownloadDir() {
+      if (!desktopSupport) return;
+      window.hongguoDesktop.chooseDownloadDir().then(dir => {
+        if (!dir) return;
+        downloadDirPref.value = dir;
+        downloadDirInput.value = dir;
+        savePreferences({ downloadDir: dir });
+        notify('下载目录已更新');
+      }).catch(() => notify('选择目录失败'));
+    }
+
+    function saveDownloadDirInput() {
+      const value = downloadDirInput.value.trim();
+      if (!value) { notify('请输入绝对路径，或留空使用默认目录'); return; }
+      downloadDirPref.value = value;
+      savePreferences({ downloadDir: value });
+      notify('下载目录已更新');
+    }
+
     function openSeasonsModal() {
       showSeasonsModal.value = true;
       loadRelatedWorks();
@@ -2299,11 +2629,28 @@ const app = createApp({
       try {
         // 云端记录跳集时把目标集号告诉服务端，详情响应期间后台预热对应集的 SDK 模型
         const warmEp = Number(options.episodeIndex) || 0;
-        const detail = await fetch(`/api/series/${encodeURIComponent(drama.series_id)}${warmEp > 0 ? `?start_ep=${warmEp}` : ''}`).then(r => r.json());
-        if (request !== theaterRequest) return;
+        let detail = null;
+        try {
+          detail = await fetch(`/api/series/${encodeURIComponent(drama.series_id)}${warmEp > 0 ? `?start_ep=${warmEp}` : ''}`).then(r => r.json());
+        } catch (_) { /* 断网/接口异常时用本地下载缓存兜底（下方） */ }
+        if (!detail || !detail.episodes || detail.episodes.length === 0) {
+          // 离线兜底：下载任务记录里持久化了分集清单（vid/集号/标题），直接构建本地详情，
+          // 已下载内容配合本地直连即可断网观看
+          const job = downloadJobs.value.find(item => String(item.series_id) === String(drama.series_id));
+          const rows = (job?.episodes || []).filter(ep => ep.vid && ep.status !== 'canceled');
+          if (rows.length) {
+            detail = {
+              series_id: drama.series_id,
+              series_title: drama.series_title || job.series_title,
+              episodes: rows.map(ep => ({ vid: ep.vid, vid_index: ep.vid_index, title: ep.title })),
+            };
+            notify(`离线模式：使用已下载的 ${rows.length} 集清单播放`);
+          }
+        }
         if (!detail || !detail.episodes || detail.episodes.length === 0) {
           throw new Error(detail?.error || '获取该短剧分集失败，请重试');
         }
+        if (request !== theaterRequest) return; // 期间用户已打开别的剧，丢弃本次结果
 
         saveProgressNow();
         if (videoEl.value) videoEl.value.pause();
@@ -2316,6 +2663,11 @@ const app = createApp({
           detail.tags = drama.tags;
         }
         activeSeries.value = detail;
+        localPlaybackIndex.value = null; // 换剧退出本地直连模式
+        // 从下载列表点播本地文件：目标集已下载则打开即本地直连
+        if (pendingLocalPlayback && pendingLocalPlayback.seriesId === String(detail.series_id)) {
+          localPlaybackIndex.value = pendingLocalPlayback.vidIndex;
+        }
         fetchRelatedSeasons(detail);
         const watched = detail.saved_progress?.watched_indexes || [detail.saved_progress?.episode_index];
         watchedMap.value.set(detail.series_id, new Set(watched.filter(index => Number.isInteger(index) && index > 0)));
@@ -2394,6 +2746,10 @@ const app = createApp({
       streamRefreshTick.value = 0;
       isBuffering.value = true;
       activeEpisodeIndex.value = ep.vid_index;
+      // 目标集未下载完成时退出本地直连，回退流式解密通道（自动连播同理）
+      const doneEntry = currentDownloadJob.value?.episodes
+        ?.find(item => item.vid_index === ep.vid_index && item.status === 'done');
+      if (!doneEntry) localPlaybackIndex.value = null;
       loadDanmaku();
       loadSocialState(true);
       currentTime.value = 0;
@@ -3064,6 +3420,7 @@ const app = createApp({
       loadSearchHistory();
       if (currentTab.value === 'recommend') loadRecommend(); else loadCatalog();
       loadAccountStatus();
+      ensureDownloadPolling();
       window.addEventListener('keydown', handleKeyDown);
       window.addEventListener('click', handleGlobalClick);
       window.addEventListener('mousemove', handleWindowMouseMove);
@@ -3207,6 +3564,18 @@ const app = createApp({
       seriesBaseTitle,
       showSeasonsModal,
       sidebarTab,
+      switchSidebarTab,
+      downloadRange, downloadRangeOptions, downloadFromFirst, downloadCustomCount, downloadSmallFormat,
+      downloadSelection, downloadStarting, downloadJobs,
+      currentDownloadJob, downloadDoneCount, downloadFailedCount,
+      downloadProgressPercent, startBatchDownload, cancelBatchDownload,
+      pauseBatchDownload, resumeBatchDownload,
+      downloadHasPending, downloadDoneEpisodes, playDownloadedEpisode,
+      jobDoneCount, jobFailedCount, jobProgressPercent, jobStatusLabel, jobStatusClass,
+      jobHasPending, jobDoneEpisodes, playDownloadedFromList, openDownloadJobTheater,
+      deleteConfirmId, selectingJobId, deleteSelected,
+      startSelectDelete, cancelSelectDelete, askDeleteAll, confirmDeleteSelected, onDoneItemClick,
+      downloadDirPref, downloadDirInput, chooseDownloadDir, saveDownloadDirInput,
       titleCopied,
       copyDramaTitle,
       openSeasonsModal,

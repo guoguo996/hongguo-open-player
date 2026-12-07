@@ -78,6 +78,16 @@ function setupDesktopSettingsIpc() {
     const acc = typeof accelerator === 'string' && accelerator.trim() ? accelerator.trim() : null;
     return applyBossKey(acc);
   });
+  // 批量下载保存目录：原生文件夹选择对话框
+  ipcMain.handle('downloads:chooseDir', async () => {
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+    const result = await dialog.showOpenDialog(win, {
+      title: '选择下载保存目录',
+      buttonLabel: '选择此目录',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    return result.canceled ? null : (result.filePaths[0] || null);
+  });
 }
 
 function createWindow() {
