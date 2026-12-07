@@ -1144,8 +1144,15 @@ async function fetchAppEpisodeList(seriesId, options = {}) {
     const rows = Array.isArray(vd.video_list) ? vd.video_list : [];
     if (!rows.length) throw Object.assign(new Error('App 详情分集列表为空'), { code: 'INVALID_RESPONSE' });
     const seriesTitle = typeof vd.series_title === 'string' && vd.series_title ? vd.series_title : '未命名短剧';
-    const seriesCover = /^https?:\/\//i.test(String(vd.series_cover || vd.cover_url || '').trim())
-        ? String(vd.series_cover || vd.cover_url).trim() : '';
+    // video_detail 的 series_cover 是 HEIC 模板（Chromium <img> 无法解码，同
+    // hongguo-app-search.appCover 的既有结论，且模板带签名改扩展名即 403）；
+    // 分集上的 cover/episode_cover 是 byteimg .image（实测 image/jpeg，可解码）。
+    // 封面一律过滤 HEIC，整剧封面回退分集封面。
+    const decodableCover = value => {
+        const url = String(value || '').trim();
+        return /^https?:\/\//i.test(url) && !/\.heic(?:\?|$)/i.test(url) ? url : '';
+    };
+    const seriesCover = decodableCover(vd.series_cover || vd.cover_url);
     const episodes = rows.map((item, index) => {
         const vid = String(item?.vid || '');
         if (!/^\d{1,30}$/.test(vid) || (item?.series_id != null && String(item.series_id) !== sid)) {
@@ -1157,7 +1164,7 @@ async function fetchAppEpisodeList(seriesId, options = {}) {
             title: typeof item.title === 'string' ? item.title : '',
             series_id: sid,
             series_title: seriesTitle,
-            cover: /^https?:\/\//i.test(String(item.cover_url || '').trim()) ? String(item.cover_url).trim() : seriesCover,
+            cover: decodableCover(item.cover_url || item.cover || item.episode_cover) || seriesCover,
             locked: item.disable_play === true,
         };
     }).sort((a, b) => a.vid_index - b.vid_index);

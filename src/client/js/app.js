@@ -2165,7 +2165,9 @@ const app = createApp({
               series_id: item.series_id,
               series_title: item.series_title,
               cover: item.cover,
-              total: item.total,
+              // 搜索接口返回的字段是 episode_count（详情接口才是 total），未映射会导致
+              // 系列全季列表里只有当前播放季有集数。
+              total: item.total || item.episode_count || 0,
               social_info: item.social_info,
               tags: item.tags,
               seasonNum: parsed.seasonNum,
