@@ -8,6 +8,7 @@
 const axios = require('axios');
 const crypto = require('node:crypto');
 const sign = require('./danmaku-sign');
+const { readRouterData } = require('./catalog');
 const { resolveDeviceIdentity } = require('./danmaku');
 
 const BASE_URL = 'https://api5-normal-sinfonlineb.fqnovel.com';
@@ -164,6 +165,66 @@ const SERIES_CANDIDATES = [
 // 内容（无论多久前），避免把配额烧在重试上，也保证界面多数时候有内容。
 const seriesCommentCache = new Map(); // seriesId -> { at, result }
 const SERIES_CACHE_TTL = 10 * 60 * 1000;
+const PUBLIC_DETAIL_URL = seriesId => `https://hongguoduanju.com/detail?series_id=${encodeURIComponent(seriesId)}`;
+const PUBLIC_REVIEW_NOTICE = '当前展示官网公开剧评节选，完整剧评请到红果 App 查看。';
+
+// 上游 jackotom/hongguo-drama 8.7 的「公开剧评」方案：不依赖匿名 comment/list，
+// 直接读官网详情页 SSR 的 seriesSocialInfo.reviews。接口灰度或频控时用它兜底。
+async function fetchPublicSeriesReviews(seriesId, webFetch) {
+  const base = { success: false, items: [], total: 0, has_more: false, cursor: '', notice: '', error: '', source: 'public' };
+  try {
+    const fetcher = webFetch || (url => axios.get(url, {
+      timeout: 10000,
+      signal: AbortSignal.timeout(10000),
+      maxRedirects: 0,
+      responseType: 'text',
+      maxContentLength: 8 * 1024 * 1024,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+        Referer: 'https://hongguoduanju.com/',
+      },
+    }));
+    const response = await fetcher(PUBLIC_DETAIL_URL(seriesId));
+    const html = typeof response?.data === 'string' ? response.data : '';
+    if (!html) return { ...base, notice: '公开剧评页面为空，请稍后再试' };
+    const router = readRouterData(html);
+    const data = Object.values(router?.loaderData || {}).find(value => value?.seriesDetail
+      && value.isSuccess !== false
+      && String(value.seriesDetail.series_id) === String(seriesId));
+    const social = data?.seriesSocialInfo || {};
+    // 官网实际结构：seriesSocialInfo.reviews = { total_count, reviews: [...] }；
+    // 兼容个别页面直接下发数组的旧格式。
+    const reviewData = social.reviews && !Array.isArray(social.reviews) ? social.reviews : {};
+    const rows = Array.isArray(reviewData.reviews) ? reviewData.reviews
+      : Array.isArray(social.reviews) ? social.reviews : [];
+    const items = rows.flatMap((row, index) => {
+      const content = str(row?.content);
+      if (!content) return [];
+      const author = str(row?.user_name).slice(0, 200) || '红果用户';
+      const created = toMs(row?.create_time);
+      const id = crypto.createHash('sha256')
+        .update(JSON.stringify([seriesId, author, created, content]))
+        .digest('hex');
+      const avatar = str(row?.user_avatar);
+      return [{
+        comment_id: `public:${id}`,
+        text: content.slice(0, 20000),
+        user_name: author,
+        user_avatar: /^https?:\/\//i.test(avatar) ? avatar.slice(0, 4096) : '',
+        digg_count: Number(row?.digg_count) || 0,
+        reply_count: 0,
+        liked: false,
+        created_at: created,
+        rating: Number(row?.rating) || null,
+      }];
+    });
+    if (!items.length) return { ...base, notice: '官网暂未公开剧评，完整剧评请到红果 App 查看。' };
+    const total = Number(reviewData.total_count) || Number(social.total_count) || items.length;
+    return { success: true, items, total, has_more: false, cursor: '', notice: PUBLIC_REVIEW_NOTICE, error: '', source: 'public' };
+  } catch (_) {
+    return { ...base, notice: '公开剧评加载失败，请稍后重试' };
+  }
+}
 
 /**
  * 拉取整季剧评（针对整部剧的评论，非单集）。
@@ -228,14 +289,14 @@ async function fetchSeriesComments(options = {}) {
       });
       const raw = typeof response?.data === 'string' ? response.data : JSON.stringify(response?.data ?? null);
       try { payload = parseCommentJson(raw); } catch (_) {
-        return staleOr(base, '剧评接口返回了非 JSON 内容');
+        return staleOrPublic(base, '剧评接口返回了非 JSON 内容');
       }
       lastCode = Number(payload?.code ?? payload?.Code ?? -1);
       if (lastCode === 0) break; // 当前候选通道可用，直接使用其结果
     }
-    // 全部候选均被灰度拒绝（如 103001，多为频控窗口）时回退缓存
+    // 全部候选均被灰度拒绝（如 103001）时先回退缓存，再回退官网公开剧评节选
     if (!payload || lastCode !== 0) {
-      return staleOr(base, `剧评服务暂时不可用（code=${lastCode}），请稍后再试`);
+      return staleOrPublic(base, `剧评服务暂时不可用（code=${lastCode}），请稍后再试`);
     }
     const data = payload?.data || {};
     const list = Array.isArray(data.data_list) ? data.data_list : [];
@@ -251,7 +312,20 @@ async function fetchSeriesComments(options = {}) {
     const notice = error?.code === 'ECONNABORTED' || error?.name === 'TimeoutError' || error?.code === 'ERR_CANCELED'
       ? '剧评加载超时，请稍后重试'
       : '剧评加载失败，请检查网络后重试';
-    return staleOr({ ...base, error: notice }, notice);
+    return staleOrPublic({ ...base, error: notice }, notice);
+  }
+
+  // 上游兜底顺序：最近一次成功缓存 > 官网公开剧评节选 > 友好错误提示。
+  async function staleOrPublic(fallback, notice) {
+    if (useCache && cached) return staleOr(fallback, notice);
+    if (!options.cursor) {
+      const publicResult = await fetchPublicSeriesReviews(seriesId, options.webFetch);
+      if (publicResult.success && publicResult.items.length) {
+        if (useCache) seriesCommentCache.set(seriesId, { at: now(), result: publicResult });
+        return publicResult;
+      }
+    }
+    return staleOr(fallback, notice);
   }
 
   // 失败时回退最近一次成功结果（无论多久之前）：多数时候保证界面有内容可看
@@ -547,7 +621,7 @@ function mapReply(raw) {
 }
 
 module.exports = {
-  fetchVideoComments, fetchCommentReplies, likeVideoComment, fetchSeriesComments, fetchSeriesCommentReplies,
+  fetchVideoComments, fetchCommentReplies, likeVideoComment, fetchSeriesComments, fetchSeriesCommentReplies, fetchPublicSeriesReviews,
   buildCommentBody, mapComment, mapReply, parseCommentJson, postCommentWrite,
   BASE_URL, COMMENT_PATH, DO_ACTION_PATH, REPLY_LIST_PATH, REPLY_LIST_SOURCE, SERIES_COMMENT_SOURCE, USER_AGENT, PAGE_COUNT,
 };

@@ -3,7 +3,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  fetchVideoComments, fetchSeriesComments, fetchSeriesCommentReplies, buildCommentBody, mapComment, parseCommentJson,
+  fetchVideoComments, fetchSeriesComments, fetchSeriesCommentReplies, fetchPublicSeriesReviews,
+  buildCommentBody, mapComment, parseCommentJson,
 } = require('../../src/server/native/video-comments');
 
 const VID = '7673382597912710168';
@@ -19,6 +20,16 @@ function commentRow({ id = '7674995954382422808', text = '好看', status = 1, n
       stat: { digg_count: digg, reply_count: reply },
     },
   };
+}
+
+const emptyWebFetch = async () => ok('<html></html>');
+function publicDetailHtml(reviews) {
+  const router = { loaderData: { detail_page: {
+    isSuccess: true,
+    seriesDetail: { series_id: SID },
+    seriesSocialInfo: { reviews: { total_count: reviews.length, reviews } },
+  } } };
+  return ok(`<html><script>window._ROUTER_DATA = ${JSON.stringify(router)};</script></html>`);
 }
 
 test('buildCommentBody 使用评论通道 cs=4/sc=18/ct=4 且 need_count', () => {
@@ -139,9 +150,42 @@ test('fetchSeriesComments 主通道灰度拒绝(103001)时自动切换候选通�
 
 test('fetchSeriesComments 全部候选灰度拒绝时给友好 notice', async () => {
   const transport = async () => ok({ code: 103001, data: null });
-  const result = await fetchSeriesComments({ seriesId: SID, cache: false, transport, device: { deviceId: '7398123456789012345', installId: '7398123456789012346' } });
+  const result = await fetchSeriesComments({ seriesId: SID, cache: false, transport, webFetch: emptyWebFetch, device: { deviceId: '7398123456789012345', installId: '7398123456789012346' } });
   assert.equal(result.success, false);
   assert.ok(result.notice.includes('103001'));
+});
+
+test('fetchPublicSeriesReviews 从官网 SSR 读取公开剧评节选', async () => {
+  const webFetch = async url => {
+    assert.ok(url.includes(`series_id=${SID}`));
+    return publicDetailHtml([
+      { user_name: '追剧阿满', user_avatar: 'https://img.example/a.jpg', content: '结局很燃', create_time: 1786710830, digg_count: 12, rating: 9 },
+      { user_name: '小橘子', content: '男主演技在线', create_time: 1786710900, digg_count: 3 },
+    ]);
+  };
+  const result = await fetchPublicSeriesReviews(SID, webFetch);
+  assert.equal(result.success, true);
+  assert.equal(result.source, 'public');
+  assert.equal(result.total, 2);
+  assert.equal(result.has_more, false);
+  assert.equal(result.items.length, 2);
+  assert.equal(result.items[0].text, '结局很燃');
+  assert.equal(result.items[0].user_name, '追剧阿满');
+  assert.equal(result.items[0].created_at, 1786710830000);
+  assert.ok(result.items[0].comment_id.startsWith('public:'));
+});
+
+test('fetchSeriesComments 在 103001 时回退官网公开剧评', async () => {
+  const transport = async () => ok({ code: 103001, data: null });
+  const webFetch = async () => publicDetailHtml([
+    { user_name: '公开用户', content: '官网公开剧评', create_time: 1786710830, digg_count: 8 },
+  ]);
+  const result = await fetchSeriesComments({ seriesId: SID, cache: false, transport, webFetch, device: { deviceId: '7398123456789012345', installId: '7398123456789012346' } });
+  assert.equal(result.success, true);
+  assert.equal(result.source, 'public');
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0].text, '官网公开剧评');
+  assert.ok(result.notice.includes('官网公开剧评节选'));
 });
 
 test('fetchSeriesComments 成功结果进缓存且失败时回退最近一次成功内容', async () => {
