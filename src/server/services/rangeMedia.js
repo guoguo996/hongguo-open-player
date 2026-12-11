@@ -89,10 +89,17 @@ async function prepareRangeMedia(variant, requestOptions, signal, preloadWindow 
         responseSignal?.throwIfAborted();
         const length = Math.min(512 * 1024, to - position + 1);
         const remote = segment.remote + position - segment.start;
-        const response = await axios.get(variant.url, { ...options, signal: responseSignal,
-          headers: { ...headers, Range: `bytes=${remote}-${remote + length - 1}` } });
-        if (response.status !== 206 || response.headers['content-range'] !== `bytes ${remote}-${remote + length - 1}/${total}` || response.data.length !== length) throw new Error('Invalid streaming media range');
-        const data = response.data;
+        let data;
+        if (prefix && remote + length <= prefix.length) {
+          // 探测窗口内已缓存在内存的密文前缀：直接取用（拷贝后再就地解密，
+          // 避免污染缓存），预热过的分集切集时首帧无需再等 CDN 往返。
+          data = Buffer.from(prefix.subarray(remote, remote + length));
+        } else {
+          const response = await axios.get(variant.url, { ...options, signal: responseSignal,
+            headers: { ...headers, Range: `bytes=${remote}-${remote + length - 1}` } });
+          if (response.status !== 206 || response.headers['content-range'] !== `bytes ${remote}-${remote + length - 1}/${total}` || response.data.length !== length) throw new Error('Invalid streaming media range');
+          data = response.data;
+        }
         let lo = 0, hi = plan.samples.length;
         while (lo < hi) {
           const mid = (lo + hi) >>> 1;

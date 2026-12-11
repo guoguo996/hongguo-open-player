@@ -358,6 +358,7 @@ class StreamService {
       if (metadataOnly) {
         const controller = new AbortController();
         this.planPrefetch = controller;
+        this.planPrefetchVid = String(vid);
         // progressive=true：ByteVC2 转码流的播放计划只在渐进式模式下构建并缓存；
         // 预热若传 false，构建结果会被直接丢弃（不写缓存），切集时仍要现场重建
         //（SDK 失败回落 App 时可达 10 秒），预热形同虚设。对普通 Range 流无影响。
@@ -365,7 +366,9 @@ class StreamService {
           logger.info('StreamService', `[Prefetch] 成功预热下一集流分片元数据: vid=${vid}`);
         }).catch(error => {
           if (!controller.signal.aborted) logger.warn('StreamService', `[Prefetch] 下一集元数据预热失败: ${error.message}`);
-        }).finally(() => { if (this.planPrefetch === controller) this.planPrefetch = null; });
+        }).finally(() => {
+          if (this.planPrefetch === controller) { this.planPrefetch = null; this.planPrefetchVid = null; }
+        });
         return;
       }
       this.getDecryptedBuffer(vid, quality, { background: true, allowHevc }).then(() => {
@@ -505,13 +508,27 @@ class StreamService {
   }
 
   async handleStream(req, res, vid) {
+    // 清晰度校验必须放在占用流槽位之前：校验失败若发生在 try 之外，
+    // finally 不会执行，槽位只加不减，3 次非法请求即可让后续播放全部排队 503。
+    let quality;
+    try {
+      quality = normalizeDownloadQuality(req.query?.quality || 'auto');
+    } catch (error) {
+      if (!res.destroyed) {
+        res.writeHead(400, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ code: 'INVALID_QUALITY', error: error.message }));
+      }
+      return;
+    }
     const admitted = await this.acquireStreamSlot(res);
     if (!admitted) {
       if (!res.destroyed) { res.writeHead(503); res.end(); }
       return;
     }
     if (res.destroyed) { this.releaseStreamSlot(); return; }
-    this.planPrefetch?.abort();
+    // 只打断"同一集"的计划预热：本请求马上就要为它构建计划；
+    // 其它集（通常是下一集）的预热与本请求无冲突，Seek/补发 Range 不应把它杀掉。
+    if (this.planPrefetch && this.planPrefetchVid === String(vid)) this.planPrefetch.abort();
     const controller = new AbortController();
     this.streamControllers.add(controller);
     const disconnected = () => { if (!res.writableEnded) controller.abort(new Error('Playback disconnected')); };
@@ -519,7 +536,6 @@ class StreamService {
     const t0 = Date.now();
     const refreshToken = req.query?.refresh ? String(req.query.refresh).trim() : '';
     const isRefresh = Boolean(refreshToken && refreshToken !== '0' && refreshToken !== 'false');
-    const quality = normalizeDownloadQuality(req.query?.quality || 'auto');
     const allowHevc = req.query?.hevc !== '0';
     const planKey = this.cacheKey(vid, quality, allowHevc);
     if (isRefresh) {

@@ -78,17 +78,23 @@ const app = createApp({
     function selectQuality(value) {
       showQualityMenu.value = false;
       if (videoQuality.value === value) return;
+      const previousUrl = currentStreamUrl.value;
       videoQuality.value = value;
       savePreferences({ videoQuality: value });
-      // 旧的 ByteVC2 渐进式会话绑定在即将销毁的播放器上，必须先停掉并清空兜底状态，
-      // 否则新播放器报错时会走旧兜底（video !== videoEl.value 直接静默返回）导致黑屏不播
-      bytevc2Session?.stop();
-      bytevc2Session = null;
-      bytevc2Fallback = null;
-      bytevc2FallbackActive = false;
-      // 流 URL 变化会按 :key 重建播放器，先记录当前进度以便切换后续播
-      if (videoEl.value && Number(videoEl.value.currentTime) > 0) pendingResumeSec = Number(videoEl.value.currentTime);
-      isBuffering.value = true;
+      // 本地直连（已下载集）的流地址不含 quality：URL 不变、播放器不会按 :key 重建，
+      // 此时置 isBuffering 会永远停在"正在加载中"遮罩上（没有 playing/canplay 来清除它）。
+      const urlChanged = currentStreamUrl.value !== previousUrl;
+      if (urlChanged) {
+        // 旧的 ByteVC2 渐进式会话绑定在即将销毁的播放器上，必须先停掉并清空兜底状态，
+        // 否则新播放器报错时会走旧兜底（video !== videoEl.value 直接静默返回）导致黑屏不播
+        bytevc2Session?.stop();
+        bytevc2Session = null;
+        bytevc2Fallback = null;
+        bytevc2FallbackActive = false;
+        // 流 URL 变化会按 :key 重建播放器，先记录当前进度以便切换后续播
+        if (videoEl.value && Number(videoEl.value.currentTime) > 0) pendingResumeSec = Number(videoEl.value.currentTime);
+        isBuffering.value = true;
+      }
       videoErrorMessage.value = '';
       nextTick(() => { videoEl.value?.play?.().catch(() => {}); });
     }
@@ -99,6 +105,7 @@ const app = createApp({
     let pendingResumeSec = 0;
     let progressReady = false;
     let lastNearEndPrefetch = 0;
+    let lastNearEndPrefetchKey = '';
     let theaterRequest = 0;
     let catalogScrollTop = 0;
     let fullscreenExitAt = 0;
@@ -1497,6 +1504,17 @@ const app = createApp({
     // 本地直连播放：播放已下载集数时置为该集 vid_index，currentStreamUrl 改指
     // 本地文件路由；切到非已下载集（手动或自动连播）时自动回退流式通道。
     const localPlaybackIndex = ref(null);
+    // 按数组下标定位相邻分集：上游 vid_index 不保证连续（App 通道直接用上游值，
+    // 离线兜底清单也可能不从 1 开始），用 vid_index ± 1 找相邻集会找不到，
+    // 表现为播完不自动连播、上一集/下一集按钮不可点。
+    function episodeAtOffset(offset, fromIndex = activeEpisodeIndex.value) {
+      const list = activeEpisodes.value;
+      const index = list.findIndex(e => e.vid_index === fromIndex);
+      if (index < 0) return null;
+      return list[index + offset] || null;
+    }
+    const hasPrevEpisode = computed(() => Boolean(episodeAtOffset(-1)));
+    const hasNextEpisode = computed(() => Boolean(episodeAtOffset(1)));
     const currentStreamUrl = computed(() => {
       const ep = activeEpisodes.value.find(e => e.vid_index === activeEpisodeIndex.value);
       if (!ep || !ep.vid) return '';
@@ -1504,9 +1522,9 @@ const app = createApp({
         return `/api/downloads/file/${encodeURIComponent(activeSeries.value?.series_id || '')}/${activeEpisodeIndex.value}`;
       }
       // 计算后续分集便于服务端批量拉取与无感预加载
-      const nextEp1 = activeEpisodes.value.find(e => e.vid_index === activeEpisodeIndex.value + 1);
-      const nextEp2 = activeEpisodes.value.find(e => e.vid_index === activeEpisodeIndex.value + 2);
-      const nextEp3 = activeEpisodes.value.find(e => e.vid_index === activeEpisodeIndex.value + 3);
+      const nextEp1 = episodeAtOffset(1);
+      const nextEp2 = episodeAtOffset(2);
+      const nextEp3 = episodeAtOffset(3);
       const nextList = [nextEp1?.vid, nextEp2?.vid, nextEp3?.vid].filter(Boolean);
       const params = [];
       if (window.Bytevc2Stream?.supported()) params.push('mse=1');
@@ -2605,6 +2623,7 @@ const app = createApp({
       bytevc2FallbackActive = false;
       runtimeHevcFallbackTriggered = false;
       lastNearEndPrefetch = 0;
+      lastNearEndPrefetchKey = '';
       stopDanmakuAnimation();
       danmakuKey = '';
       progressReady = false;
@@ -2768,10 +2787,11 @@ const app = createApp({
       streamRefreshTick.value = 0;
       isBuffering.value = true;
       activeEpisodeIndex.value = ep.vid_index;
-      // 目标集未下载完成时退出本地直连，回退流式解密通道（自动连播同理）
+      // 目标集已下载完成则直接本地直连（跳过解密管线，秒开）；
+      // 未下载则退出本地直连，回退流式解密通道（自动连播同理）
       const doneEntry = currentDownloadJob.value?.episodes
         ?.find(item => item.vid_index === ep.vid_index && item.status === 'done');
-      if (!doneEntry) localPlaybackIndex.value = null;
+      localPlaybackIndex.value = doneEntry ? ep.vid_index : null;
       loadDanmaku();
       loadSocialState(true);
       currentTime.value = 0;
@@ -2791,25 +2811,21 @@ const app = createApp({
     }
 
     function playPrevEpisode() {
-      if (activeEpisodeIndex.value <= 1) return;
-      const prev = activeEpisodes.value.find(e => e.vid_index === activeEpisodeIndex.value - 1);
-      if (prev) {
-        // 同步分组
-        const group = episodeGroups.value.find(g => prev.vid_index >= g.start && prev.vid_index <= g.end);
-        if (group) currentGroup.value = group;
-        switchEpisode(prev);
-      }
+      const prev = episodeAtOffset(-1);
+      if (!prev) return;
+      // 同步分组
+      const group = episodeGroups.value.find(g => prev.vid_index >= g.start && prev.vid_index <= g.end);
+      if (group) currentGroup.value = group;
+      switchEpisode(prev);
     }
 
     function playNextEpisode(auto = false) {
-      if (activeEpisodeIndex.value >= activeEpisodes.value.length) return;
-      const next = activeEpisodes.value.find(e => e.vid_index === activeEpisodeIndex.value + 1);
-      if (next) {
-        // 同步分组
-        const group = episodeGroups.value.find(g => next.vid_index >= g.start && next.vid_index <= g.end);
-        if (group) currentGroup.value = group;
-        switchEpisode(next, { auto: auto === true });
-      }
+      const next = episodeAtOffset(1);
+      if (!next) return;
+      // 同步分组
+      const group = episodeGroups.value.find(g => next.vid_index >= g.start && next.vid_index <= g.end);
+      if (group) currentGroup.value = group;
+      switchEpisode(next, { auto: auto === true });
     }
 
     // 鼠标滚轮切集：上滚上一集 / 下滚下一集（仅在视频核心区生效，不干扰侧栏列表滚动）
@@ -3005,13 +3021,13 @@ const app = createApp({
         const rate = Number(videoEl.value.playbackRate) || 1;
         const remaining = (duration.value - currentTime.value) / rate;
         if (isPlaying.value && Number.isFinite(remaining) && remaining > 0 && remaining <= 45 && Date.now() - lastNearEndPrefetch >= 20000) {
-          const next = activeEpisodes.value.find(ep => ep.vid_index === activeEpisodeIndex.value + 1);
-          if (next?.vid) {
+          const next = episodeAtOffset(1);
+          // 每集只预热一次：重复 POST 只会让服务端按 minValidityMs 反复重建播放计划
+          const prefetchKey = next?.vid ? `${activeSeries.value?.series_id || ''}:${activeEpisodeIndex.value}` : '';
+          if (next?.vid && prefetchKey !== lastNearEndPrefetchKey) {
             lastNearEndPrefetch = Date.now();
-            const next2 = activeEpisodes.value.find(ep => ep.vid_index === activeEpisodeIndex.value + 2);
-            const next3 = activeEpisodes.value.find(ep => ep.vid_index === activeEpisodeIndex.value + 3);
-            const next4 = activeEpisodes.value.find(ep => ep.vid_index === activeEpisodeIndex.value + 4);
-            const followVids = [next2?.vid, next3?.vid, next4?.vid].filter(Boolean);
+            lastNearEndPrefetchKey = prefetchKey;
+            const followVids = [episodeAtOffset(2)?.vid, episodeAtOffset(3)?.vid, episodeAtOffset(4)?.vid].filter(Boolean);
             const queryParams = [];
             if (followVids.length) queryParams.push(`next_vids=${encodeURIComponent(followVids.join(','))}`);
             if (!hevcSupported.value) queryParams.push('hevc=0');
@@ -3040,9 +3056,21 @@ const app = createApp({
     async function onVideoError(e) {
       isBuffering.value = false;
       if (e?.target && e.target !== videoEl.value) return;
+      // 起播失败必须立刻结束切集期：否则中央 ▶ 与控制条会被屏蔽到 15 秒兜底定时器到期
+      endEpisodeSwitch();
       if (bytevc2Session && bytevc2Fallback) { bytevc2Fallback(); return; }
       const code = videoEl.value?.error?.code;
       const message = videoEl.value?.error?.message || '';
+      // 本地直连失败（文件被移动/删除/损坏）：退出本地直连，回退流式解密通道重试，
+      // 否则 retryCurrentEpisode 只会重试同一个本地 URL，两次后停在错误页。
+      if (code === 4 && localPlaybackIndex.value !== null && localPlaybackIndex.value === activeEpisodeIndex.value) {
+        localPlaybackIndex.value = null;
+        videoErrorMessage.value = '';
+        isBuffering.value = true;
+        reportClientLog('WARN', '本地文件播放失败，回退流式解密通道重试');
+        nextTick(() => { videoEl.value?.play?.().catch(() => {}); });
+        return;
+      }
       if (bytevc2FallbackActive) {
         reportClientLog('ERROR', `ByteVC2 完整转换播放失败: code=${code}, message=${message}`);
         videoErrorMessage.value = 'ByteVC2 视频转换或播放失败，请重试本集';
@@ -3544,6 +3572,8 @@ const app = createApp({
       switchEpisode,
       playPrevEpisode,
       playNextEpisode,
+      hasPrevEpisode,
+      hasNextEpisode,
       handlePlayerWheel,
       togglePlay,
       seekByClick,

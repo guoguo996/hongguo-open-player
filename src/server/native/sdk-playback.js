@@ -341,6 +341,14 @@ async function fetchSdkPlayUrl(vid, options = {}) {
     if (!isValidVid(vid)) throw new Error('分集编号无效');
     try {
         const { model, userAgent } = await resolveModel(vid, options.signal, options.refresh === true);
+        // SDK 通道同样消费 nextVids：批量取模型原先只在 App 回退通道生效，
+        // SDK 通道忽略它，导致"打开剧场预热的那 3 集"之后，自动连播每集都要
+        // 冷解析 SDK 模型（单集可达 9 秒）。此处后台预热后续分集模型，不阻塞本集取源。
+        if (Array.isArray(options.nextVids)) {
+            for (const next of options.nextVids) {
+                if (String(next) !== vid) warmModel(next);
+            }
+        }
         const deadline = Date.now() + 12000;
         const timeoutSignal = AbortSignal.timeout(12000);
         const signal = options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal;

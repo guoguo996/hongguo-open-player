@@ -503,7 +503,12 @@ app.post('/api/prefetch/:vid', (req, res) => {
   const allowHevc = req.query?.hevc !== '0';
   // quality 必须与客户端实际播放请求一致（cacheKey 含 quality），否则用户设置过
   // 清晰度时预热的是 auto 档，切集时不命中，预热白做
-  const quality = normalizeDownloadQuality(req.query?.quality || 'auto');
+  let quality;
+  try {
+    quality = normalizeDownloadQuality(req.query?.quality || 'auto');
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
   if (allowHevc) streamService.prefetch(vid, quality, true, 45000, nextVids);
   else streamService.prefetch(vid, quality, true, 45000, nextVids, false);
   res.sendStatus(202);
@@ -511,7 +516,14 @@ app.post('/api/prefetch/:vid', (req, res) => {
 
 app.get('/api/stream/:vid', (req, res) => {
   const { vid } = req.params;
-  streamService.handleStream(req, res, vid);
+  // 必须接住 Promise：handleStream 的异常若无人接管会变成 unhandledRejection，
+  // 响应也会一直挂着直到客户端超时。
+  streamService.handleStream(req, res, vid).catch(err => {
+    logger.error('API', `流媒体请求异常 vid=${vid}: ${err?.message || err}`);
+    if (res.destroyed || res.headersSent) return;
+    res.writeHead(500, { 'Content-Type': 'application/json', 'X-Stream-Error-Code': err?.code || 'STREAM_ERROR' });
+    res.end(JSON.stringify({ code: err?.code || 'STREAM_ERROR', error: err?.message || '视频源加载失败，请稍后重试' }));
+  });
 });
 
 /**
