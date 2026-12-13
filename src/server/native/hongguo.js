@@ -516,9 +516,11 @@ async function fetchEpisodeListFresh(seriesId, { deadline = 0 } = {}) {
   let webError;
   let expectedCount = null;
   let webSocialInfo = null;
+  let webIntro = '';
   try {
     const web = await fetchEpisodeListFromWeb(seriesId, deadline);
     webSocialInfo = web.social_info || null;
+    webIntro = web.intro || '';
     if (web.complete !== false) return web;
     // 官网预览截断（如 5/566）：记录全集总数，后续通道按它校验完整性
     webError = new Error(`官网仅返回 ${web.episodes.length}/${web.episode_count} 集预览`);
@@ -533,8 +535,9 @@ async function fetchEpisodeListFresh(seriesId, { deadline = 0 } = {}) {
   let partial = null;
   try {
     const list = await require('./app-source').fetchAppEpisodeList(seriesId, { deadline: deadline || Date.now() + 15000 });
-    // 官网目录可能只返回预览集，但同一页面已带有整剧评分；切到 App 全集目录时保留它。
+    // 官网目录可能只返回预览集，但同一页面已带有整剧评分与简介；切到 App 全集目录时保留它们。
     if (webSocialInfo) list.social_info = webSocialInfo;
+    if (webIntro && !list.intro) list.intro = webIntro;
     if (expectedCount && list.total < expectedCount) {
       appError = new Error(`App 详情同样仅返回 ${list.total}/${expectedCount} 集预览`);
       partial = list.episodes;
@@ -545,17 +548,19 @@ async function fetchEpisodeListFresh(seriesId, { deadline = 0 } = {}) {
   } catch (error) {
     appError = error;
   }
-  return fetchEpisodeListWithFallback(seriesId, { deadline, webError, appError, expectedCount, partial, socialInfo: webSocialInfo });
+  return fetchEpisodeListWithFallback(seriesId, { deadline, webError, appError, expectedCount, partial, socialInfo: webSocialInfo, webIntro });
 }
 
 // 全集兜底：合集接口（album_detail/v1）拉完整目录；失败时若有截断的部分列表则降级返回，
 // 否则向上抛出各通道的错误摘要。
-async function fetchEpisodeListWithFallback(seriesId, { deadline, webError, appError, expectedCount, partial, socialInfo = null } = {}) {
+async function fetchEpisodeListWithFallback(seriesId, { deadline, webError, appError, expectedCount, partial, socialInfo = null, webIntro = '' } = {}) {
   try {
     const album = await require('./hongguo-creator-album').fetchCreatorAlbum(seriesId,
       { deadline: deadline || Date.now() + 15000 });
     logger.info('HongguoNative', `合集接口恢复全集目录成功: seriesId=${seriesId}, 共 ${album.total} 集`);
     if (socialInfo) album.social_info = socialInfo;
+    // 合集返回的简介字段名为 description，详情页统一读 intro
+    if (!album.intro) album.intro = webIntro || album.description || '';
     if (!partial || album.episodes.length >= partial.length) return album;
   } catch (albumError) {
     logger.warn('HongguoNative', `合集接口兜底失败: seriesId=${seriesId}, ${albumError.message}`);
@@ -568,6 +573,7 @@ async function fetchEpisodeListWithFallback(seriesId, { deadline, webError, appE
       cover: partial[0]?.cover || '',
       total: partial.length,
       episodes: partial,
+      ...(webIntro ? { intro: webIntro } : {}),
       ...(socialInfo ? { social_info: socialInfo } : {}),
     };
   }

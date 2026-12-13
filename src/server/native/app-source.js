@@ -1204,6 +1204,8 @@ async function fetchAppEpisodeList(seriesId, options = {}) {
         cover: seriesCover || (episodes[0] && episodes[0].cover) || '',
         total: episodes.length,
         episodes,
+        // 整剧简介随 video_data 下发（series_intro），截断降级时前端仍能显示剧情简介
+        intro: str(vd.series_intro || vd.video_desc),
         source: 'app-detail',
     };
 }
