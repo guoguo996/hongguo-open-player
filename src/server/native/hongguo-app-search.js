@@ -3,6 +3,7 @@ const { signedSearchRequest, parseSearchInteger, requestJson } = require('./app-
 const { getPlaybackDevice } = require('./playback-device');
 const { matchesSearchKeyword } = require('./search-relevance');
 const { socialInfoOf } = require('./hongguo-search');
+const { decodableCover } = require('./cover');
 
 const SEARCH_TAB = 11;
 const DEFAULT_TIMEOUT_MS = 8000;
@@ -18,11 +19,10 @@ function cleanTitle(value) {
     .replace(/\s+/g, ' ').trim();
 }
 
-function appCover(value) {
-  const url = String(value || '').trim();
-  if (!/^https?:\/\//i.test(url)) return '';
-  // The App returns HEIC variants that Chromium may not decode; leave them blank rather than a broken card.
-  return /\.heic(?:\?|$)/i.test(url) ? '' : url;
+// App 搜索下发的封面多为 fqnovelpic 的 HEIC 签名地址，Chromium 无法解码；
+// 可重建的按 hash 转成 byteimg JPEG，其余不可解码的仍留空而不是给一张坏图。
+function appCover(...values) {
+  return decodableCover(...values);
 }
 
 async function defaultRequest(signed, deadline) {
@@ -62,7 +62,8 @@ function parseSearchPayload(payload, { page = 1, keyword = '' } = {}) {
     results.push({
       series_id: seriesId,
       series_title: title,
-      cover: appCover(video?.cover),
+      cover: appCover(video?.cover, video?.series_cover, video?.cover_url, video?.thumb_url,
+        video?.episode_cover, cell?.cover, cell?.cover_url),
       episode_count: Number(video?.episode_cnt ?? video?.episode_count ?? 0) || 0,
       description: cleanTitle(video?.series_intro || video?.video_desc || cell?.series_intro || ''),
       social_info: socialInfoOf(video),

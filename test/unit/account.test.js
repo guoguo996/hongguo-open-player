@@ -705,3 +705,60 @@ test('账号接口业务拒绝与空响应转为中文 notice', async () => {
   assert.equal(emptyResult.success, false);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+test('播放记录分页：offset/limit 透传上游，满页返回 has_more 与 next_offset', async () => {
+  const dir = tmpDir();
+  const calls = [];
+  const total = 45;
+  const service = loggedInService(dir, {
+    '/reading/bookapi/read_progress/list/v1/': url => {
+      const offset = Number(url.searchParams.get('offset')) || 0;
+      const limit = Number(url.searchParams.get('limit')) || 50;
+      calls.push({ offset, limit });
+      const video_data = [];
+      for (let i = offset; i < Math.min(total, offset + limit); i++) {
+        video_data.push({
+          series_id: String(1000 + i), vid: String(2000 + i), vid_index: 1,
+          series_title: `剧${i}`, last_watch_time: 1763000000 + i,
+        });
+      }
+      return ok({ code: 0, data: { video_data } });
+    },
+  });
+  const first = await service.history({ offset: 0, limit: 20 });
+  assert.equal(first.success, true);
+  assert.equal(first.items.length, 20);
+  assert.equal(first.has_more, true);
+  assert.equal(first.next_offset, 20);
+  const second = await service.history({ offset: 20, limit: 20 });
+  assert.equal(second.items.length, 20);
+  assert.equal(second.has_more, true);
+  assert.equal(second.next_offset, 40);
+  const last = await service.history({ offset: 40, limit: 20 });
+  assert.equal(last.items.length, 5);
+  assert.equal(last.has_more, false);
+  assert.deepEqual(calls, [{ offset: 0, limit: 20 }, { offset: 20, limit: 20 }, { offset: 40, limit: 20 }]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('播放记录游标翻页：before 透传上游，只保留更早的记录并返回 next_cursor', async () => {
+  const dir = tmpDir();
+  const calls = [];
+  const service = loggedInService(dir, {
+    '/reading/bookapi/read_progress/list/v1/': url => {
+      calls.push({
+        before: url.searchParams.get('last_min_read_timestamp_ms'),
+        limit: url.searchParams.get('limit'),
+      });
+      // 模拟上游忽略游标：原样返回同一批记录
+      return ok({ code: 0, data: { video_data: [
+        { series_id: '1001', vid: '2001', series_title: '新', last_watch_time: 1763000100 },
+        { series_id: '1002', vid: '2002', series_title: '旧', last_watch_time: 1763000000 },
+      ] } });
+    },
+  });
+  const page = await service.history({ before: 1763000050000, limit: 2 });
+  assert.deepEqual(calls, [{ before: '1763000050000', limit: '2' }]);
+  assert.deepEqual(page.items.map(item => item.series_id), ['1002']);
+  assert.equal(page.next_cursor, 1763000000000);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

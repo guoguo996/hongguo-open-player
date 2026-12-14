@@ -59,21 +59,8 @@ const plainMs = value => {
   return Number.isFinite(num) && num > 0 ? Math.round(num) : 0;
 };
 
-/**
- * 封面归一：账号接口（预约/点赞/收藏/multi-detail）下发的封面是 fqnovelpic 的
- * HEIC 格式，浏览器/Chromium 无法解码（实测 naturalWidth=0）。同一图片在 byteimg
- * 公共 CDN 上有无需签名的 JPEG 版本（剧场封面即用此格式）。提取图片 hash 重建为
- * byteimg 地址即可正常显示；已是 byteimg 或其它格式则原样保留。
- */
-function normalizeCover(url) {
-  const text = str(url);
-  if (!text) return '';
-  const match = text.match(/\/novel-pic\/([0-9a-f]{32})/i);
-  if (match && /fqnovelpic\.com|\.heic/i.test(text)) {
-    return `https://p3-novel.byteimg.com/novel-pic/${match[1]}~tplv-shrink:640:0.image`;
-  }
-  return text;
-}
+/** 封面归一（HEIC/fqnovelpic 签名地址重建为 byteimg JPEG）见 ./cover.js。 */
+const { normalizeCover } = require('./cover');
 
 function isWebHost(hostname) {
   return hostname === 'hongguoduanju.com' || hostname.endsWith('.hongguoduanju.com');
@@ -522,50 +509,88 @@ function createAccountService(options = {}) {
     return map;
   }
 
+  // 缺剧名或缺封面的分集统一走 multi-detail 补齐。原来只取前 50 个 id，
+  // 记录一多（limit=200 时实测 150 条）就大面积"未知剧名 + 无封面"；现在按批补全。
+  const ENRICH_BATCH_SIZE = 50;
   async function enrichTitles(items) {
-    const missing = [...new Set(items.filter(item => !item.title && item.series_id).map(item => item.series_id))].slice(0, 50);
-    if (!missing.length) return items;
-    try {
-      const payload = await apiRequest('/reading/bookapi/multi-detail/v1/', { book_id: missing.join(','), book_type: '2' });
-      const map = extractMultiDetail(payload);
-      for (const item of items) {
-        const extra = map.get(item.series_id);
-        if (!extra) continue;
-        if (!item.title) item.title = extra.title;
-        if (!item.cover) item.cover = extra.cover;
-        if (!item.episode_count) item.episode_count = extra.episode_count;
+    const ids = [...new Set(items
+      .filter(item => item.series_id && (!item.title || !item.cover))
+      .map(item => item.series_id))];
+    for (let start = 0; start < ids.length; start += ENRICH_BATCH_SIZE) {
+      const batch = ids.slice(start, start + ENRICH_BATCH_SIZE);
+      try {
+        const payload = await apiRequest('/reading/bookapi/multi-detail/v1/', { book_id: batch.join(','), book_type: '2' });
+        const map = extractMultiDetail(payload);
+        for (const item of items) {
+          const extra = map.get(item.series_id);
+          if (!extra) continue;
+          if (!item.title) item.title = extra.title;
+          if (!item.cover) item.cover = extra.cover;
+          if (!item.episode_count) item.episode_count = extra.episode_count;
+        }
+      } catch (error) {
+        logger.warn('Account', `剧集元数据补充失败: ${safeMessage(error)}`);
       }
-    } catch (error) {
-      logger.warn('Account', `剧集元数据补充失败: ${safeMessage(error)}`);
     }
     return items;
   }
 
-  async function history() {
+  // 播放记录分页。实测（2026-12-14）：read_progress/list 响应里没有 has_more/next_offset
+  // 等分页字段，且 offset 被完全忽略（offset=50 与 offset=0 返回同 50 条）。因此：
+  //   1. limit 放开到 500，尽量一次多拿；
+  //   2. 续拉改用时间戳游标 before（last_min_read_timestamp_ms，read_history 端点同款参数），
+  //      并在服务端只保留比游标更早的记录——上游若忽略游标原样返回上一页，这里会过滤成空，
+  //      客户端据此停止翻页，不会死循环。
+  async function history({ offset = 0, limit = 50, before = 0 } = {}) {
     if (!loggedIn()) return needLogin();
+    const safeOffset = Number.isInteger(offset) && offset >= 0 ? offset : 0;
+    const safeLimit = Number.isInteger(limit) && limit > 0 && limit <= 500 ? limit : 50;
+    const safeBefore = Number.isFinite(Number(before)) && Number(before) > 0 ? Math.floor(Number(before)) : 0;
     try {
       let items = [];
       let source = 'read_progress';
-      const payload = await apiRequest('/reading/bookapi/read_progress/list/v1/', { book_types: '2', limit: '50' });
+      const values = { book_types: '2', limit: String(safeLimit) };
+      if (safeBefore > 0) values.last_min_read_timestamp_ms = String(safeBefore);
+      else if (safeOffset > 0) values.offset = String(safeOffset);
+      const payload = await apiRequest('/reading/bookapi/read_progress/list/v1/', values);
       const data = payload?.data || {};
       // read_progress/list 的 video_data 实测在响应顶层（亦兼容 data / data.data 嵌套）。
-      const rows = Array.isArray(payload?.video_data) ? payload.video_data
+      let rows = Array.isArray(payload?.video_data) ? payload.video_data
         : Array.isArray(data.video_data) ? data.video_data
         : Array.isArray(data.data?.video_data) ? data.data.video_data : [];
       items = rows.map(mapProgressRow).filter(Boolean);
-      if (!items.length) {
-        // 回退：jackotom 的 read_history 端点（HGTV 实测其对短剧可能恒空，故仅作回退）
+      if (!items.length && (safeBefore > 0 || safeOffset === 0)) {
+        // 回退：jackotom 的 read_history 端点（HGTV 实测其对短剧可能恒空，故仅作回退）。
+        // 首页与游标翻页都回退：翻页时带上同一个时间戳游标。
         source = 'read_history';
         const fallback = await apiRequest('/reading/bookapi/read_history/list/v1/', {
-          book_type: '2', limit: '0', offset: '0', last_min_read_timestamp_ms: '0',
-          full_field: 'true', is_first_load: 'true', query_soft_deleted: 'false',
+          book_type: '2', limit: String(safeLimit), offset: String(safeOffset),
+          last_min_read_timestamp_ms: String(safeBefore),
+          full_field: 'true', is_first_load: safeBefore > 0 ? 'false' : 'true', query_soft_deleted: 'false',
         });
-        const list = Array.isArray(fallback?.data?.data_list) ? fallback.data.data_list : [];
-        items = list.filter(row => row && !row.is_delete).map(mapProgressRow).filter(Boolean);
+        rows = Array.isArray(fallback?.data?.data_list) ? fallback.data.data_list : [];
+        items = rows.filter(row => row && !row.is_delete).map(mapProgressRow).filter(Boolean);
+      }
+      if (safeBefore > 0) {
+        const before = items.length;
+        items = items.filter(item => item.watched_at > 0 && item.watched_at < safeBefore);
+        if (before && !items.length) logger.info('Account', `播放记录游标翻页无更早条目: before=${safeBefore}`);
       }
       await enrichTitles(items);
       items.sort((a, b) => b.watched_at - a.watched_at);
-      return { success: true, items, source, notice: items.length ? '' : '暂无云端播放记录', error: '' };
+      // 上游未回 has_more 时按"满页即可能还有"处理；客户端在没有新条目时会停止翻页。
+      const hasMore = payload?.has_more === true || data.has_more === true || data.data?.has_more === true
+        || rows.length >= safeLimit;
+      const nextOffsetRaw = Number(payload?.next_offset ?? data.next_offset ?? data.data?.next_offset);
+      const nextOffset = Number.isFinite(nextOffsetRaw) && nextOffsetRaw > safeOffset
+        ? nextOffsetRaw
+        : safeOffset + rows.length;
+      const oldest = items.length ? items[items.length - 1].watched_at : 0;
+      return {
+        success: true, items, source, has_more: hasMore, next_offset: nextOffset,
+        next_cursor: oldest || safeBefore,
+        notice: items.length ? '' : (safeBefore > 0 || safeOffset > 0 ? '' : '暂无云端播放记录'), error: '',
+      };
     } catch (error) {
       logger.warn('Account', `播放记录获取失败: ${safeMessage(error)}`);
       return fail('播放记录获取失败，请稍后重试');

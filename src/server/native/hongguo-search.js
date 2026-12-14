@@ -8,6 +8,7 @@
  */
 const axios = require('axios');
 const { matchesSearchKeyword } = require('./search-relevance');
+const { decodableCover } = require('./cover');
 
 const SITE_ORIGIN = 'https://hongguoduanju.com';
 const SEARCH_ENDPOINT = `${SITE_ORIGIN}/api/search/result`;
@@ -53,8 +54,8 @@ function cleanText(value) {
 }
 
 function safeCover(value) {
-  const url = cleanUrl(value);
-  return /^https?:\/\//i.test(url) ? url : '';
+  // HEIC/fqnovelpic 签名地址按 hash 重建为 byteimg JPEG，其余不可解码的留空。
+  return decodableCover(cleanUrl(value));
 }
 
 function episodeCountOf(video) {

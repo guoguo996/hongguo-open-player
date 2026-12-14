@@ -1772,7 +1772,7 @@ html.platform-mac .app-header {
 }
 
 .episode-btn {
-  height: 44px;
+  height: 40px;
   background-color: var(--bg-card);
   border: 1px solid var(--border-color);
   color: var(--text-sub);

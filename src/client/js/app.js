@@ -678,10 +678,10 @@ const app = createApp({
     const showAccountModal = ref(false);
     const accountTab = ref('login'); // 'login' | 'history' | 'likes' | 'favorites' | 'reserves'
     const accountRecords = ref({
-      history: { loading: false, items: [], notice: '', loaded: false },
-      likes: { loading: false, items: [], notice: '', loaded: false },
-      favorites: { loading: false, items: [], notice: '', loaded: false },
-      reserves: { loading: false, items: [], notice: '', loaded: false },
+      history: { loading: false, loadingMore: false, items: [], notice: '', loaded: false, hasMore: false, nextCursor: 0 },
+      likes: { loading: false, loadingMore: false, items: [], notice: '', loaded: false, hasMore: false, nextCursor: 0 },
+      favorites: { loading: false, loadingMore: false, items: [], notice: '', loaded: false, hasMore: false, nextCursor: 0 },
+      reserves: { loading: false, loadingMore: false, items: [], notice: '', loaded: false, hasMore: false, nextCursor: 0 },
     });
     const qr = ref({ token: '', qrcode: '', expire_at: 0, countdown: 0, status: 'idle', notice: '', loading: false });
     let qrPollTimer = null;
@@ -1100,7 +1100,7 @@ const app = createApp({
       try { await fetch('/api/account/logout', { method: 'POST' }); } catch (_) {}
       account.value = { logged_in: false, user: null, expired: false, notice: '', storage_encrypted: account.value.storage_encrypted };
       qr.value = { token: '', qrcode: '', expire_at: 0, countdown: 0, status: 'idle', notice: '', loading: false };
-      for (const key of Object.keys(accountRecords.value)) accountRecords.value[key] = { loading: false, items: [], notice: '', loaded: false };
+      for (const key of Object.keys(accountRecords.value)) accountRecords.value[key] = { loading: false, loadingMore: false, items: [], notice: '', loaded: false, hasMore: false, nextCursor: 0 };
       reservedIds.value = new Set();
       accountTab.value = 'login';
       notify('已退出红果账号');
@@ -1138,15 +1138,35 @@ const app = createApp({
       loadAccountRecords(tab);
     }
 
-    async function loadAccountRecords(kind) {
+    // 红果记录分页：上游不认 offset，续拉用 before 时间戳游标；页长尽量大，减少往返。
+    const RECORD_PAGE_SIZE = 200;
+    // options.append：红果记录滚动分页续拉（游标续拉，条目去重后追加）。
+    async function loadAccountRecords(kind, options = {}) {
       const slot = accountRecords.value[kind];
-      if (!slot || slot.loading) return;
-      slot.loading = true;
+      if (!slot || slot.loading || slot.loadingMore) return;
+      const append = options.append === true && kind === 'history';
+      if (append && !slot.hasMore) return;
+      if (append) slot.loadingMore = true; else slot.loading = true;
       slot.notice = '';
       try {
-        const data = await apiFetch(`/api/account/${kind}`).then(r => r.json());
+        const query = kind === 'history'
+          ? `?limit=${RECORD_PAGE_SIZE}${append && slot.nextCursor ? `&before=${slot.nextCursor}` : ''}`
+          : '';
+        const data = await apiFetch(`/api/account/${kind}${query}`).then(r => r.json());
         if (data?.success) {
-          slot.items = Array.isArray(data.items) ? data.items : [];
+          const incoming = Array.isArray(data.items) ? data.items : [];
+          if (append) {
+            const seen = new Set(slot.items.map(item => `${item.series_id}:${item.vid || ''}`));
+            const fresh = incoming.filter(item => !seen.has(`${item.series_id}:${item.vid || ''}`));
+            slot.items = slot.items.concat(fresh);
+            // 上游若忽略游标（重复返回同一页），没有新条目就停止翻页，避免死循环。
+            slot.hasMore = data.has_more === true && fresh.length > 0;
+          } else {
+            slot.items = incoming;
+            slot.hasMore = data.has_more === true;
+          }
+          const nextCursor = Number(data.next_cursor);
+          slot.nextCursor = Number.isFinite(nextCursor) && nextCursor > 0 ? nextCursor : 0;
           slot.notice = data.notice || '';
           if (kind === 'reserves') {
             reservedIds.value = new Set(slot.items.map(i => i.series_id).filter(Boolean));
@@ -1157,7 +1177,8 @@ const app = createApp({
             else if (reserveSubTab.value === 'online' && !onlineCount && upcomingCount) reserveSubTab.value = 'upcoming';
           }
         } else {
-          slot.items = [];
+          slot.items = append ? slot.items : [];
+          slot.hasMore = false;
           slot.notice = data?.notice || data?.error || '加载失败';
           if (data?.need_login) await loadAccountStatus();
         }
@@ -1166,7 +1187,22 @@ const app = createApp({
         slot.notice = '网络异常，加载失败';
       } finally {
         slot.loading = false;
+        slot.loadingMore = false;
       }
+    }
+
+    // 滚动到底部附近时续拉下一页红果记录（仅主页面「红果记录」标签生效）。
+    function loadMoreHistory() {
+      if (cloudRecordKind.value !== 'history') return;
+      loadAccountRecords('history', { append: true });
+    }
+    function handleWindowScroll() {
+      if (viewMode.value !== 'catalog' || cloudRecordKind.value !== 'history') return;
+      const slot = accountRecords.value.history;
+      if (!slot || slot.loading || slot.loadingMore || !slot.hasMore) return;
+      const doc = document.documentElement;
+      const scrolled = (window.scrollY || doc.scrollTop || 0) + (window.innerHeight || doc.clientHeight || 0);
+      if (scrolled >= (doc.scrollHeight || 0) - 320) loadMoreHistory();
     }
 
     // 预约记录用同一排的 sub-tab 切换"未上线/已上线"；其余标签直接展示全部。
@@ -1178,11 +1214,19 @@ const app = createApp({
         { key: 'online', label: '已上线', count: items.filter(i => !i.upcoming).length },
       ];
     });
+    // 「红果记录」顶部的剧名筛选：纯本地过滤，不发请求。
+    const recordKeyword = ref('');
     const visibleRecordItems = computed(() => {
       const kind = cloudRecordKind.value;
-      const items = accountRecords.value[kind]?.items || [];
-      if (kind !== 'reserves') return items;
-      return reserveSubTab.value === 'upcoming' ? items.filter(i => i.upcoming) : items.filter(i => !i.upcoming);
+      let items = accountRecords.value[kind]?.items || [];
+      if (kind === 'reserves') {
+        return reserveSubTab.value === 'upcoming' ? items.filter(i => i.upcoming) : items.filter(i => !i.upcoming);
+      }
+      if (kind === 'history') {
+        const keyword = recordKeyword.value.trim().toLowerCase();
+        if (keyword) items = items.filter(item => String(item.title || '').toLowerCase().includes(keyword));
+      }
+      return items;
     });
     function switchReserveSubTab(key) { reserveSubTab.value = key; }
 
@@ -1831,6 +1875,7 @@ const app = createApp({
       leaveTheater();
       searchKeyword.value = '';
       submittedKeyword = '';
+      recordKeyword.value = '';
       if (CLOUD_TAB_KIND[tab]) {
         // 云端记录标签：不走目录加载，直接拉对应账号记录（未登录时主区域显示登录门槛）。
         const kind = CLOUD_TAB_KIND[tab];
@@ -3472,6 +3517,7 @@ const app = createApp({
       loadAccountStatus();
       ensureDownloadPolling();
       window.addEventListener('keydown', handleKeyDown);
+      window.addEventListener('scroll', handleWindowScroll, { passive: true });
       window.addEventListener('click', handleGlobalClick);
       window.addEventListener('mousemove', handleWindowMouseMove);
       document.addEventListener?.('pointerdown', handleGlobalPointerDown, true);
@@ -3496,6 +3542,7 @@ const app = createApp({
       bytevc2Session?.stop();
       stopDanmakuAnimation();
       window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('scroll', handleWindowScroll);
       window.removeEventListener('click', handleGlobalClick);
       window.removeEventListener('mousemove', handleWindowMouseMove);
       document.removeEventListener?.('pointerdown', handleGlobalPointerDown, true);
@@ -3660,7 +3707,7 @@ const app = createApp({
       currentDeviceId,
       isResettingDevice,
       account, showAccountModal, accountTab, accountRecords, qr,
-      reserveSubTab, reserveSubTabs, visibleRecordItems, switchReserveSubTab,
+      reserveSubTab, reserveSubTabs, visibleRecordItems, switchReserveSubTab, recordKeyword, loadMoreHistory,
       cloudRecordKind, isCloudTab,
       openAccountModal, closeAccountModal, onAccountModalKeydown, switchAccountTab,
       startQrLogin, logoutAccount,

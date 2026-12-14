@@ -310,9 +310,17 @@ app.get('/api/account/profile', async (_req, res) => {
   catch (err) { sendApiError(res, err); }
 });
 
-app.get('/api/account/history', async (_req, res) => {
+app.get('/api/account/history', async (req, res) => {
   try {
-    const result = await accountService().history();
+    // 滚动分页：limit 尽量大（上游不认 offset），续拉用 before 时间戳游标。
+    const offset = Number(req.query?.offset);
+    const limit = Number(req.query?.limit);
+    const before = Number(req.query?.before);
+    const result = await accountService().history({
+      offset: Number.isInteger(offset) && offset >= 0 ? offset : 0,
+      limit: Number.isInteger(limit) && limit > 0 && limit <= 500 ? limit : 50,
+      before: Number.isFinite(before) && before > 0 ? before : 0,
+    });
     res.set('Cache-Control', 'no-store');
     res.json(result);
   } catch (err) { sendApiError(res, err); }

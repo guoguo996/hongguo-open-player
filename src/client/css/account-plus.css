@@ -177,6 +177,44 @@
 .cloud-records-main { width: 100%; max-width: 1400px; margin: 0 auto; }
 .cloud-records-main .record-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; }
 .cloud-records-main .record-subtabs { align-self: flex-start; }
+/* 「红果记录」顶部的剧名筛选框 */
+.record-filter { display: flex; align-items: center; gap: 8px; align-self: flex-start; max-width: 100%; }
+.record-filter-input {
+  width: 280px;
+  max-width: 100%;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  color: var(--text-main);
+  padding: 6px 14px;
+  font-size: 13px;
+}
+.record-filter-input::placeholder { color: var(--text-dim); }
+.record-filter-input:focus { outline: none; border-color: var(--accent); }
+.record-filter-clear {
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 4px;
+}
+.record-filter-clear:hover { color: var(--text-main); }
+.record-filter-count { color: var(--text-dim); font-size: 12px; white-space: nowrap; }
+/* 红果记录滚动分页底栏 */
+.record-more { display: flex; justify-content: center; padding: 6px 0 2px; }
+.record-more-text { color: var(--text-dim); font-size: 12px; }
+.record-more-btn {
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-sub);
+  border-radius: 999px;
+  padding: 5px 18px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.record-more-btn:hover { border-color: var(--accent); color: var(--accent); }
 .record-subtabs {
   display: flex;
   gap: 6px;
@@ -246,9 +284,15 @@
 .record-play-hint { color: var(--accent); font-size: 14px; flex: none; }
 .record-notice { margin: 10px 0 0; color: var(--text-dim); font-size: 12px; }
 
+/* 相关作品弹窗现在只有列表内容：放宽宽度与列表高度，避免在 86vh 内显得局促 */
+.seasons-modal.related-works-modal { width: min(1080px, 94vw); }
+.seasons-modal.related-works-modal .seasons-modal-footer { flex: none; }
 .related-works-section {
-  border-top: 1px solid var(--border-color);
-  padding: 14px 24px 6px;
+  padding: 18px 24px 6px;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 .related-works-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .related-works-header strong { font-size: 14px; }
@@ -263,7 +307,9 @@
 }
 .related-refresh-btn:hover:not(:disabled) { color: var(--text-main); background: var(--bg-hover); }
 .related-empty { margin: 6px 0; color: var(--text-dim); font-size: 13px; }
-.related-works-list { display: flex; flex-direction: column; gap: 8px; max-height: 240px; overflow-y: auto; }
+/* 弹窗限高 86vh：列表吸收剩余高度并内部滚动，其余元素不参与压缩 */
+.related-works-section > :not(.related-works-list) { flex: none; }
+.related-works-list { display: flex; flex-direction: column; gap: 8px; flex: 0 1 auto; min-height: 0; max-height: min(58vh, 560px); overflow-y: auto; }
 .related-work-item {
   display: flex;
   align-items: center;

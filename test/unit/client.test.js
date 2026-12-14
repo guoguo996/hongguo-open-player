@@ -1298,17 +1298,17 @@ test('index.html and app.css include multi-season navigation and text selection 
   assert.ok(html.includes('modal-copy-btn'), 'modal-copy-btn must be present');
   assert.ok(html.includes('copyDramaTitle'), 'copyDramaTitle method must be bound');
 
-  // Verify full seasons modal dialog and elegant playing tag
+  // Verify the seasons modal dialog now only renders the related works list
   assert.ok(html.includes('seasons-modal'), 'seasons-modal must be present');
   assert.ok(html.includes('showSeasonsModal'), 'showSeasonsModal state must control modal');
-  assert.ok(html.includes('season-playing-tag'), 'season-playing-tag badge must be present');
-  assert.ok(html.includes('playing-bars'), 'Audio equalizer playing bars must be present');
+  assert.ok(html.includes('related-works-section'), 'related works section must be present in the modal');
+  assert.ok(html.includes('loadRelatedWorks'), 'loadRelatedWorks must be bound in the modal');
+  assert.ok(!html.includes('seasons-grid'), 'seasons grid must no longer be rendered in the modal');
 
   // Verify CSS enables text selection for modals and descriptions
   assert.ok(css.includes('user-select: text'), 'app.css must allow text selection');
   assert.ok(css.includes('.drama-modal'), 'drama-modal must be styled for selectable text');
   assert.ok(css.includes('.seasons-modal'), 'seasons-modal styles must exist');
-  assert.ok(css.includes('.season-playing-tag'), 'season-playing-tag styling must exist');
 });
 
 test('quality menu exposes all tiers, resolution badge is removed, keyboard-hints are removed', () => {

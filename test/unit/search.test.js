@@ -121,3 +121,19 @@ test('catalog preserves terminal empty pages and never substitutes another categ
   catalog.browseList = async () => ({ success: false, error: 'upstream unavailable' });
   await assert.rejects(service.catalog({ category: 'comic-drama' }), /所选分类/);
 });
+
+test('App 搜索封面：HEIC 签名地址重建为可显示的 byteimg JPEG，并回退其它封面字段', () => {
+  const heic = 'https://p3-reading-sign.fqnovelpic.com/novel-pic/2689f91a350b00baa5a821d92678b01e~tplv-shrink:640:0.heic?x-signature=abc';
+  const byteimg = 'https://p3-novel.byteimg.com/novel-pic/7a3fb6b42560aafa788138d8c1c04abb~tplv-shrink:640:0.image';
+  const payload = { search_tabs: [{ tab_type: 11, has_more: false, data: [
+    { video_data: [{ series_id: '123456', title: '离婚以后', cover: heic }] },
+    { video_data: [{ series_id: '123457', title: '离婚之后', thumb_url: byteimg }] },
+    { video_data: [{ series_id: '123458', title: '离婚日记' }] },
+  ] }] };
+  const { results } = app.parseSearchPayload(payload, { keyword: '离婚' });
+  assert.deepEqual(results.map(item => item.cover), [
+    'https://p3-novel.byteimg.com/novel-pic/2689f91a350b00baa5a821d92678b01e~tplv-shrink:640:0.image',
+    byteimg,
+    '',
+  ]);
+});
