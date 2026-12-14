@@ -1,15 +1,15 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const os = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs');
+const { tmpDir } = require('./tmp-dir');
 // 设备/偏好持久化目录隔离：必须在 require storeService/downloadService 之前设置
-process.env.HONGGUO_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-download-test-'));
+process.env.HONGGUO_DATA_DIR = tmpDir('hongguo-download-test-');
 const { DownloadService, sanitizeName } = require('../../src/server/services/downloadService');
 
 test('enqueue writes decrypted buffers to padded filenames sequentially', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-dl-out-'));
+    const dir = tmpDir('hongguo-dl-out-');
     const calls = [];
     const service = new DownloadService({
         getBuffer: async (vid, quality) => {
@@ -43,7 +43,7 @@ test('enqueue writes decrypted buffers to padded filenames sequentially', async 
 });
 
 test('enqueue skips existing files and rejects invalid payloads', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-dl-out-'));
+    const dir = tmpDir('hongguo-dl-out-');
     fs.mkdirSync(path.join(dir, '剧'), { recursive: true });
     fs.writeFileSync(path.join(dir, '剧', '0001_已存在.mp4'), 'old');
     // 旧版布局（无剧名子文件夹）遗留文件应被收养而非重新下载
@@ -73,7 +73,7 @@ test('enqueue skips existing files and rejects invalid payloads', async () => {
 });
 
 test('cancel marks remaining episodes as canceled and stops fetching', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-dl-out-'));
+    const dir = tmpDir('hongguo-dl-out-');
     let releaseSecond;
     const gate = new Promise(resolve => { releaseSecond = resolve; });
     const service = new DownloadService({
@@ -109,7 +109,7 @@ test('cancel marks remaining episodes as canceled and stops fetching', async () 
 });
 
 test('cancel aborts the in-flight request and keeps the task when downloaded files exist', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-dl-out-'));
+    const dir = tmpDir('hongguo-dl-out-');
     let started;
     const didStart = new Promise(resolve => { started = resolve; });
     let capturedSignal;
@@ -153,7 +153,7 @@ test('cancel aborts the in-flight request and keeps the task when downloaded fil
 });
 
 test('cancel removes the task when no episode was downloaded', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-dl-out-'));
+    const dir = tmpDir('hongguo-dl-out-');
     let started;
     const didStart = new Promise(resolve => { started = resolve; });
     const service = new DownloadService({
@@ -177,7 +177,7 @@ test('cancel removes the task when no episode was downloaded', async () => {
 });
 
 test('restore removes legacy canceled empty job cards', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-dl-out-'));
+    const dir = tmpDir('hongguo-dl-out-');
     const jobsFile = path.join(process.env.HONGGUO_DATA_DIR, 'download-jobs.json');
     fs.writeFileSync(jobsFile, JSON.stringify({ jobs: [{
         series_id: '77011', series_title: '旧空任务', quality: 'auto', small_format: false,
@@ -192,7 +192,7 @@ test('restore removes legacy canceled empty job cards', () => {
 });
 
 test('pause stops after current episode; resume continues remaining ones', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-dl-out-'));
+    const dir = tmpDir('hongguo-dl-out-');
     const gates = new Map();
     const service = new DownloadService({
         getBuffer: async (vid) => {
@@ -237,7 +237,7 @@ test('pause stops after current episode; resume continues remaining ones', async
 });
 
 test('deleteEpisodes supports selective and delete-all with missing accounting', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-dl-out-'));
+    const dir = tmpDir('hongguo-dl-out-');
     const service = new DownloadService({
         getBuffer: async (vid) => Buffer.from(`mp4-${vid}`),
         skipPersist: true,
@@ -274,7 +274,7 @@ test('deleteEpisodes supports selective and delete-all with missing accounting',
 });
 
 test('selective delete removes the task after the last downloaded file even when failures remain', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-dl-out-'));
+    const dir = tmpDir('hongguo-dl-out-');
     const service = new DownloadService({
         getBuffer: async vid => {
             if (vid === '1000000000000000062') throw new Error('模拟下载失败');
@@ -299,7 +299,7 @@ test('selective delete removes the task after the last downloaded file even when
 });
 
 test('delete-all removes paused job record even with nothing downloaded', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hongguo-dl-out-'));
+    const dir = tmpDir('hongguo-dl-out-');
     const service = new DownloadService({
         getBuffer: async (vid) => Buffer.from(`mp4-${vid}`),
         skipPersist: true,

@@ -5,7 +5,7 @@
   "main": "src/electron/main.js",
   "scripts": {
     "start": "node src/server/index.js",
-    "app": "electron .",
+    "dev": "electron .",
     "test": "npm run test:unit && npm run test:e2e",
     "build:mac": "electron-builder --mac --arm64 --x64 --publish never",
     "build:mac:arm64": "electron-builder --mac --arm64 --publish never",
