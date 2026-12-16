@@ -166,6 +166,7 @@ const app = createApp({
     const titleCopied = ref(false);
     let titleCopiedTimer = null;
     const seasonsCache = new Map();
+    const relatedWorksCache = new Map();
     let currentSeasonsRequest = 0;
     const showAppMenu = ref(false);
     const currentDeviceId = ref('');
@@ -1263,22 +1264,47 @@ const app = createApp({
     }
 
     // ── 相关作品与预约下一季（挂在"系列全季"弹窗） ──
-    async function loadRelatedWorks() {
+    // 系列全季与相关作品共用同一份官方相关作品接口数据（按 seriesId 缓存），
+    // 避免搜索匹配结果与官方列表不一致。
+    async function fetchRelatedWorksData(seriesId, options = {}) {
+      const id = String(seriesId || '');
+      if (!id) return { success: false, items: [], notice: '剧集编号无效' };
+      if (options.force !== true && relatedWorksCache.has(id)) {
+        return relatedWorksCache.get(id);
+      }
+      let result;
+      try {
+        const data = await fetch(`/api/series/${encodeURIComponent(id)}/related`).then(r => r.json());
+        if (data?.success) {
+          result = { success: true, items: Array.isArray(data.items) ? data.items : [], notice: data.notice || '' };
+        } else {
+          result = { success: false, items: [], notice: data?.notice || '相关作品加载失败' };
+        }
+      } catch (_) {
+        result = { success: false, items: [], notice: '相关作品网络异常' };
+      }
+      if (result.success) relatedWorksCache.set(id, result);
+      return result;
+    }
+
+    async function loadRelatedWorks(options) {
       const seriesId = activeSeries.value?.series_id;
       if (!seriesId || relatedWorksLoading.value) return;
+      const force = options === true || options?.force === true;
+      if (!force && relatedWorksCache.has(String(seriesId))) {
+        const cached = relatedWorksCache.get(String(seriesId));
+        relatedWorks.value = cached.items.slice();
+        relatedWorksNotice.value = cached.notice || '';
+        syncSeasonsFromRelatedWorks(cached.items);
+        return;
+      }
       relatedWorksLoading.value = true;
       relatedWorksNotice.value = '';
       try {
-        const data = await fetch(`/api/series/${encodeURIComponent(seriesId)}/related`).then(r => r.json());
-        if (data?.success) {
-          relatedWorks.value = data.items || [];
-          relatedWorksNotice.value = data.notice || '';
-        } else {
-          relatedWorks.value = [];
-          relatedWorksNotice.value = data?.notice || '相关作品加载失败';
-        }
-      } catch (_) {
-        relatedWorksNotice.value = '相关作品网络异常';
+        const data = await fetchRelatedWorksData(seriesId, { force });
+        relatedWorks.value = data.items || [];
+        relatedWorksNotice.value = data.notice || '';
+        if (data.success) syncSeasonsFromRelatedWorks(data.items || []);
       } finally {
         relatedWorksLoading.value = false;
       }
@@ -2181,17 +2207,9 @@ const app = createApp({
         .replace(/\s+/g, '');
     }
 
-    async function fetchRelatedSeasons(series) {
-      if (!series || !series.series_title) {
-        relatedSeasons.value = [];
-        seriesBaseTitle.value = '';
-        return;
-      }
-      const requestId = ++currentSeasonsRequest;
-      const { baseTitle, seasonNum, seasonLabel, isExplicit } = parseSeasonInfo(series.series_title);
-      seriesBaseTitle.value = baseTitle;
-
-      const currentItem = {
+    function makeCurrentSeasonItem(series) {
+      const { seasonNum, seasonLabel, isExplicit } = parseSeasonInfo(series.series_title);
+      return {
         series_id: series.series_id,
         series_title: series.series_title,
         cover: series.cover,
@@ -2202,6 +2220,112 @@ const app = createApp({
         seasonLabel,
         isExplicit
       };
+    }
+
+    function parseSeasonNumberFromLabel(label) {
+      const match = String(label || '').match(/第\s*([0-9零一二两三四五六七八九十]+)\s*(?:季|部|期|辑)/);
+      if (!match) return null;
+      const num = parseChineseNumber(match[1]);
+      return num && num > 0 && num <= 100 ? num : null;
+    }
+
+    // 相关作品接口条目 → 系列全季卡片结构，字段与弹窗列表一一对应（标题/封面/集数/季标签）。
+    function relatedWorkToSeason(work) {
+      const parsed = parseSeasonInfo(work.title || '');
+      let seasonNum = parsed.seasonNum;
+      let isExplicit = parsed.isExplicit;
+      const labelNum = parseSeasonNumberFromLabel(work.season_label);
+      if (!isExplicit && labelNum) {
+        seasonNum = labelNum;
+        isExplicit = true;
+      }
+      return {
+        series_id: work.series_id,
+        series_title: work.title || '',
+        cover: work.cover || '',
+        total: Number(work.episode_count) || 0,
+        social_info: work.social_info,
+        tags: work.tags,
+        seasonNum,
+        seasonLabel: work.season_label || `第${seasonNum}季`,
+        isExplicit,
+        upcoming: Boolean(work.upcoming),
+        disable_play: Boolean(work.disable_play),
+      };
+    }
+
+    function sortSeasons(result) {
+      // 搜索兜底结果的排序：严格按季升序 1, 2, 3, ..., N
+      result.sort((a, b) => {
+        if (a.seasonNum !== b.seasonNum) return a.seasonNum - b.seasonNum;
+        if (a.isExplicit && !b.isExplicit) return -1;
+        if (!a.isExplicit && b.isExplicit) return 1;
+        return (b.total || 0) - (a.total || 0);
+      });
+      return result;
+    }
+
+    // 排序与「相关作品」弹窗保持一致：当前播放的同一系列排在前面（按季升序），
+    // 其它同 IP / 相关作品按接口返回顺序排在后面。
+    function buildSeasonsFromRelated(currentItem, items, extraSeasons = []) {
+      const { baseTitle } = parseSeasonInfo(currentItem?.series_title || '');
+      const normBase = normalizeBaseTitle(baseTitle);
+      const isSameSeries = (season) => {
+        const base = normalizeBaseTitle(parseSeasonInfo(season?.series_title || '').baseTitle);
+        if (!base || !normBase) return false;
+        return base === normBase
+          || (normBase.length >= 4 && base.includes(normBase))
+          || (base.length >= 4 && normBase.includes(base));
+      };
+      const sameSeries = [];
+      const others = [];
+      const seen = new Set();
+      const add = (item) => {
+        if (!item || !item.series_id) return;
+        const id = String(item.series_id);
+        if (seen.has(id)) return;
+        seen.add(id);
+        if (isSameSeries(item)) sameSeries.push(item);
+        else others.push(item);
+      };
+      add(currentItem);
+      for (const work of items) add(relatedWorkToSeason(work));
+      for (const season of extraSeasons) add(season);
+      sameSeries.sort((a, b) => {
+        if (a.seasonNum !== b.seasonNum) return a.seasonNum - b.seasonNum;
+        const aCurrent = String(a.series_id) === String(currentItem?.series_id);
+        const bCurrent = String(b.series_id) === String(currentItem?.series_id);
+        if (aCurrent !== bCurrent) return aCurrent ? -1 : 1;
+        if (a.isExplicit && !b.isExplicit) return -1;
+        if (!a.isExplicit && b.isExplicit) return 1;
+        return 0;
+      });
+      return sameSeries.concat(others);
+    }
+
+    // 相关作品刷新后同步更新「系列全季」，保证两处展示的数据始终一致。
+    // 合并已有季列表：不同季作为入口时相关作品接口返回的条目集合可能略有差异，
+    // 保留已发现的其它季，避免切到某一季后系列全季突然变少。
+    function syncSeasonsFromRelatedWorks(items) {
+      const series = activeSeries.value;
+      if (!series?.series_title || !Array.isArray(items) || items.length === 0) return;
+      const { baseTitle } = parseSeasonInfo(series.series_title);
+      const existing = seasonsCache.get(baseTitle) || relatedSeasons.value || [];
+      const result = buildSeasonsFromRelated(makeCurrentSeasonItem(series), items, existing);
+      seasonsCache.set(baseTitle, result);
+      relatedSeasons.value = result;
+    }
+
+    async function fetchRelatedSeasons(series) {
+      if (!series || !series.series_title) {
+        relatedSeasons.value = [];
+        seriesBaseTitle.value = '';
+        return;
+      }
+      const requestId = ++currentSeasonsRequest;
+      const { baseTitle } = parseSeasonInfo(series.series_title);
+      seriesBaseTitle.value = baseTitle;
+      const currentItem = makeCurrentSeasonItem(series);
 
       const cached = seasonsCache.get(baseTitle);
       if (cached && Array.isArray(cached) && cached.length > 0) {
@@ -2211,6 +2335,21 @@ const app = createApp({
 
       isCheckingSeasons.value = true;
       try {
+        // 官方相关作品接口优先：系列全季直接复用相关作品数据（与弹窗同一来源）
+        const related = await fetchRelatedWorksData(series.series_id);
+        if (requestId !== currentSeasonsRequest) return;
+        if (related.success && related.items.length > 0) {
+          const result = buildSeasonsFromRelated(currentItem, related.items);
+          relatedWorks.value = related.items.slice();
+          relatedWorksNotice.value = related.notice || '';
+          // 待上线作品需要在系列全季中直接预约：提前回读预约记录，按钮才能显示“已预约”
+          if (related.items.some(work => work.upcoming)) loadReservedIds();
+          seasonsCache.set(baseTitle, result);
+          relatedSeasons.value = result;
+          return;
+        }
+
+        // 相关作品接口无数据时沿用搜索兜底
         const res1 = await fetch(`/api/search?keyword=${encodeURIComponent(baseTitle)}&page=1`).then(r => r.json());
         if (requestId !== currentSeasonsRequest) return;
         let list = Array.isArray(res1?.results) ? [...res1.results] : [];
@@ -2255,14 +2394,7 @@ const app = createApp({
           }
         }
 
-        // 必须严格按季升序排好序: 1, 2, 3, ..., N
-        result.sort((a, b) => {
-          if (a.seasonNum !== b.seasonNum) return a.seasonNum - b.seasonNum;
-          if (a.isExplicit && !b.isExplicit) return -1;
-          if (!a.isExplicit && b.isExplicit) return 1;
-          return (b.total || 0) - (a.total || 0);
-        });
-
+        sortSeasons(result);
         seasonsCache.set(baseTitle, result);
         relatedSeasons.value = result;
       } catch (err) {
@@ -2278,6 +2410,10 @@ const app = createApp({
 
     function selectSeason(season) {
       if (!season || !season.series_id) return;
+      if (season.upcoming || season.disable_play) {
+        openSeasonsModal();
+        return;
+      }
       if (season.series_id === activeSeries.value?.series_id) {
         closeSeasonsModal();
         return;
@@ -3162,7 +3298,7 @@ const app = createApp({
                 } catch (_) { bytevc2Fallback(); return; }
                 video.play().catch(() => {});
               } else if (errData?.code === 'RATE_LIMIT_COOLDOWN') {
-                videoErrorMessage.value = sdkRootHint(errData) || '上游风控冷却中；稍后自动重试，请勿频繁操作';
+                videoErrorMessage.value = sdkRootHint(errData) || '上游取流通道受限；稍后自动重试，请勿频繁操作';
                 tryCooldownRetry();
               } else if (errData?.code === 'EMPTY_RESPONSE' || /返回空响应/.test(errData?.error || '')) {
                 videoErrorMessage.value = sdkRootHint(errData) || '上游接口返回空响应（设备鉴权受限）；正在自动生成新设备ID并重试…';
@@ -3228,8 +3364,10 @@ const app = createApp({
       }, 1500);
     }
 
-    // 服务端风控熔断（RATE_LIMIT_COOLDOWN，冷却 60 秒）：10 秒长退避重试，最多 8 次
-    // （覆盖超过冷却窗口）；不消耗常规重试计数，播放恢复（时间更新走动）后一并清零。
+    // 服务端取流全链失败（RATE_LIMIT_COOLDOWN）：上游每台匿名设备基本只给一次播放模型，
+    // 服务端已在单次请求内换过最多 2 台全新设备仍然失败，这里只做少量长退避重试
+    // （10 秒 × 3 次），避免反复触发上游注册新设备；不消耗常规重试计数，
+    // 播放恢复（时间更新走动）后一并清零。
     // SDK 根因透传：服务端在双通道全败时把 SDK 失败原因拼进 error 消息，此处提取展示，
     // 避免只看到"风控冷却中"而掩盖"缺 Python/依赖"等真实环境问题。
     function sdkRootHint(errData) {
@@ -3237,18 +3375,17 @@ const app = createApp({
       const idx = text.indexOf('SDK 通道亦不可用');
       return idx >= 0 ? text.slice(idx) : '';
     }
+    const COOLDOWN_RETRY_MAX = 3;
     let cooldownRetryCount = 0;
-    let lastCooldownAt = 0;
     function tryCooldownRetry() {
-      lastCooldownAt = Date.now();
-      if (cooldownRetryCount >= 8) {
+      if (cooldownRetryCount >= COOLDOWN_RETRY_MAX) {
         isBuffering.value = false;
-        videoErrorMessage.value = '上游风控冷却超时；请点击“重试本集”或稍后再试';
+        videoErrorMessage.value = '上游取流通道连续失败；请点击“重试本集”或稍后再试';
         return;
       }
       cooldownRetryCount++;
       isBuffering.value = true;
-      showOSD(`风控冷却中，10 秒后自动重试（${cooldownRetryCount}/8）…`);
+      showOSD(`取流通道受限，10 秒后自动重试（${cooldownRetryCount}/${COOLDOWN_RETRY_MAX}）…`);
       setTimeout(() => {
         if (viewMode.value === 'theater') retryCurrentEpisode();
       }, 10000);
@@ -3257,16 +3394,10 @@ const app = createApp({
     // 播放异常自动换设备：上游对当前设备鉴权受限（空响应/设备注册失败）时，
     // 自动生成新设备ID并重试本集。按「剧集:集数」防循环——同一集只自动重置一次，
     // 仍失败则提示用户手动处理（网络/代理问题自动重置也救不了）。
-    // 风控冷却期及其后 10 分钟内禁用：新设备是零信任身份，上游对新设备取流更严，
-    // 且换设备会绕过熔断冷却继续风暴；应走冷却长退避等待上游放行。
+    // 上游播放额度按设备一次性发放，换设备是唯一有效手段，因此不再设冷却抑制窗口。
     let autoDeviceResetBusy = false;
     let autoDeviceResetKey = '';
     async function autoResetDeviceAndRetry(reason) {
-      if (Date.now() - lastCooldownAt < 10 * 60 * 1000) {
-        reportClientLog('WARN', `冷却期内抑制自动换设备 (${reason})，改走冷却退避`);
-        tryCooldownRetry();
-        return;
-      }
       const key = `${activeSeries.value?.series_id || ''}:${activeEpisodeIndex.value}`;
       if (autoDeviceResetBusy || autoDeviceResetKey === key) return;
       autoDeviceResetBusy = true;

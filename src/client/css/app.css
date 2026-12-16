@@ -1680,6 +1680,16 @@ html.platform-mac .app-header {
   flex-shrink: 0;
 }
 
+.season-item-active-badge.upcoming {
+  background: rgba(251, 191, 36, 0.92);
+  color: #1c1917;
+}
+
+.sidebar-reserve-btn {
+  padding: 4px 10px;
+  font-size: 11px;
+}
+
 .season-item-meta {
   display: flex;
   align-items: center;

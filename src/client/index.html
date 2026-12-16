@@ -720,11 +720,23 @@
                     <span v-if="season.series_id === activeSeries?.series_id" class="season-item-active-badge">播放中</span>
                   </div>
                   <div class="season-item-meta">
-                    <span v-if="season.total" class="season-item-total">共 {{ season.total }} 集</span>
+                    <span v-if="season.upcoming" class="season-item-active-badge upcoming">待上线</span>
+                    <span v-else-if="season.total" class="season-item-total">共 {{ season.total }} 集</span>
                     <span v-if="season.social_info?.hot_text" class="season-item-hot">🔥 {{ season.social_info.hot_text }}</span>
                     <span v-if="season.social_info?.rating" class="season-item-rating">⭐ {{ season.social_info.rating }}</span>
                   </div>
                 </div>
+                <button
+                  v-if="season.upcoming"
+                  type="button"
+                  class="reserve-btn sidebar-reserve-btn"
+                  :class="{ reserved: reservedIds.has(season.series_id), confirming: pendingReserveId === season.series_id }"
+                  :disabled="reservedIds.has(season.series_id) || reservingId === season.series_id"
+                  :title="reservedIds.has(season.series_id) ? '已在预约记录中' : '点击后需再次确认才会提交预约'"
+                  @click.stop="askReserve(season)"
+                >
+                  {{ reservedIds.has(season.series_id) ? '已预约' : reservingId === season.series_id ? '提交中…' : pendingReserveId === season.series_id ? '确认预约？' : '预约' }}
+                </button>
               </div>
             </div>
           </div>
@@ -977,7 +989,7 @@
                 @click="selectSeason(s)"
                 :title="s.series_title"
               >
-                <span class="chip-season-label">{{ s.seasonLabel }}</span>
+                <span class="chip-season-label">{{ s.upcoming ? '待上线' : s.seasonLabel }}</span>
                 <span v-if="s.series_id === activeSeries?.series_id" class="chip-playing-dot">●</span>
               </button>
             </div>
@@ -1016,7 +1028,7 @@
         <div class="related-works-section">
           <div class="related-works-header">
             <strong>🔮 相关作品 · 预约下一季</strong>
-            <button type="button" class="related-refresh-btn" @click="loadRelatedWorks" :disabled="relatedWorksLoading">
+            <button type="button" class="related-refresh-btn" @click="loadRelatedWorks({ force: true })" :disabled="relatedWorksLoading">
               {{ relatedWorksLoading ? '加载中…' : '刷新' }}
             </button>
           </div>

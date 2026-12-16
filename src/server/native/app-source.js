@@ -635,55 +635,14 @@ const SHORTPLAY_PREF_TTL_MS = 300000;
 const TAB_PREF_TTL_MS = 600000;
 const FRESH_DEVICE_SYNC_WINDOW_MS = 15000;
 const FRESH_DEVICE_RETRY_DELAY_MS = 1500;
-// 全链空响应熔断：全域名轮询失败大概率是设备级风控限频窗口（实测 44 秒 124 请求
-// 全败），继续高频重试只会延长惩罚窗口。冷却期内取址直接快速失败，客户端按
-// RATE_LIMIT_COOLDOWN 长退避后自动恢复；换新设备（新身份）不继承冷却。
-const PLAYBACK_COOLDOWN_MS = 60000;
-const playbackCooldownByDevKey = new Map();
-let lastPoolRotateAt = 0;
-// 连续冷却失败计数与全新注册限频：池内轮换（5 分钟限一次）换到的设备若也被打穿，
-// 后续客户端退避重试（约 80 秒窗口）内不能再干等——连续第 2 次冷却失败时自动注册
-// 全新设备接管（90 秒限频 + 刚注册的设备不重复注册，避免配额枯竭期的注册风暴）。
-let consecutiveCooldownFailures = 0;
-let lastFreshRotateAt = 0;
-function inPlaybackCooldown(devKey) {
-    return (playbackCooldownByDevKey.get(devKey) || 0) > Date.now();
-}
-function markPlaybackCooldown(devKey) {
-    if (!devKey) return;
-    playbackCooldownByDevKey.set(devKey, Date.now() + PLAYBACK_COOLDOWN_MS);
-    while (playbackCooldownByDevKey.size > 32) {
-        playbackCooldownByDevKey.delete(playbackCooldownByDevKey.keys().next().value);
-    }
-}
-// 冷却标记时从设备池轮换到“有成功取流历史”的老设备（上游已信任过的身份，
-// 比注册全新设备可靠得多）；5 分钟内最多轮换一次，防止池内候选连环失败形成轮换风暴。
-function tryRotateToPooledDevice() {
-    if (Date.now() - lastPoolRotateAt < 5 * 60 * 1000) return null;
-    lastPoolRotateAt = Date.now();
-    return getPlaybackDevice.rotateToPooledDevice();
-}
-
-// 播放失败自动换设备：优先池内历史可用设备；池轮换不可用且已连续 2 次冷却失败时，
-// 降级为注册全新设备（同样有限频，详见上方注释）。
-async function autoRotateOnPlaybackFailure(device, execRequestJson, signal) {
-    consecutiveCooldownFailures += 1;
-    const pooled = tryRotateToPooledDevice();
-    if (pooled) {
-        logger.info('AppSource', `播放失败自动换设备: 已切至设备池历史可用设备 device_id=${pooled.device_id}`);
-        return;
-    }
-    const now = Date.now();
-    const deviceJustRegistered = device?.created_at && now - device.created_at < 90 * 1000;
-    if (consecutiveCooldownFailures < 2 || now - lastFreshRotateAt < 90 * 1000 || deviceJustRegistered) return;
-    lastFreshRotateAt = now;
-    try {
-        const fresh = await getPlaybackDevice.rotateDevice(execRequestJson, signal);
-        logger.info('AppSource', `播放失败自动换设备: 池内候选不可用，已注册全新设备 device_id=${fresh.device_id}`);
-    } catch (err) {
-        logger.warn('AppSource', `播放失败自动注册新设备未成功: ${err.message}`);
-    }
-}
+// 提前熔断阈值：不同主机累计 3 个空响应即判定当前设备的播放额度已用尽（上游自
+// 2026-10-29 起基本只给每台匿名设备一次播放模型，之后同一设备取流只得到空响应），
+// 跳过剩余主链（single/multi）步骤，只保留画像不同的短剧与 video_tab 兜底通道——
+// 单次失败的请求量由 15 降到最多 9。
+const EMPTY_RESPONSE_BREAKER_LIMIT = 3;
+// 全链空响应后的换设备次数：额度按设备一次性发放，等待冷却拿不到片源，只能换新设备；
+// 新设备的第一次请求也不一定成功，所以最多换 2 台（共 3 次尝试）。
+const MAX_DEVICE_RESETS = 2;
 
 function clearEntryCache(vid) {
     if (vid) {
@@ -891,10 +850,15 @@ async function runPlaybackSteps(steps, vid, payload, device, execRequestJson, de
     let skipRemainingMulti = false;
     let loggedMultiRetry = false;
     let loggedShortplay = false;
+    // 提前熔断：不同主机累计 EMPTY_RESPONSE_BREAKER_LIMIT 个空响应即判定为风控窗口，
+    // 跳过剩余主链（single/multi）步骤；短剧与 video_tab 兜底通道仍按原顺序尝试。
+    const emptyHosts = new Set();
+    let primaryChainBroken = false;
 
     for (let i = 0; i < steps.length; i++) {
         const step = steps[i];
         if (step.kind === 'multi' && skipRemainingMulti) continue;
+        if (primaryChainBroken && (step.kind === 'single' || step.kind === 'multi')) continue;
         signal.throwIfAborted();
         if (deadline - Date.now() <= 0) break;
 
@@ -968,6 +932,12 @@ async function runPlaybackSteps(steps, vid, payload, device, execRequestJson, de
             if (err.code !== 'EMPTY_RESPONSE') {
                 allEmpty = false;
                 if (step.kind === 'multi') skipRemainingMulti = true;
+            } else if (!primaryChainBroken) {
+                try { emptyHosts.add(new URL(step.apiBase).hostname); } catch (_) { /* 非标准 apiBase 不计入熔断计数 */ }
+                if (emptyHosts.size >= EMPTY_RESPONSE_BREAKER_LIMIT) {
+                    primaryChainBroken = true;
+                    logger.warn('AppSource', `连续 ${emptyHosts.size} 个不同主机返回空响应，判定为风控窗口，跳过剩余主链步骤（保留短剧/video_tab 兜底）`);
+                }
             }
             const nextStep = steps.slice(i + 1).find(candidate => !(candidate.kind === 'multi' && skipRemainingMulti));
             if (nextStep?.kind === 'multi' && err.code === 'EMPTY_RESPONSE' && !loggedMultiRetry) {
@@ -1025,50 +995,50 @@ async function resolveUpstreamEntry(vid, batch, refresh, callerSignal) {
         const playbackId = crypto.randomUUID();
         const execRequestJson = (url, requestOptions, ...args) => (module.exports.requestJson || requestJson)(url,
             { ...requestOptions, diagnostics: { playback_id: playbackId, vid } }, ...args);
-        const device = await getPlaybackDevice(execRequestJson, internalSignal);
-        const devKey = deviceKey(device);
-        if (inPlaybackCooldown(devKey)) {
-            throw Object.assign(new Error('上游风控冷却中，稍后自动恢复'), { code: 'RATE_LIMIT_COOLDOWN', status: 503 });
-        }
-        const steps = buildPlaybackSteps(devKey);
-        let result = await runPlaybackSteps(steps, vid, payload, device, execRequestJson, deadline, internalSignal);
+        let lastEmptyError = null;
+        for (let attempt = 0; attempt <= MAX_DEVICE_RESETS; attempt++) {
+            const device = await getPlaybackDevice(execRequestJson, internalSignal);
+            const devKey = deviceKey(device);
+            const steps = buildPlaybackSteps(devKey);
+            let result = await runPlaybackSteps(steps, vid, payload, device, execRequestJson, deadline, internalSignal);
 
-        if (!result.response && result.allEmpty && device?.created_at
-            && (Date.now() - device.created_at < FRESH_DEVICE_SYNC_WINDOW_MS)
-            && (deadline - Date.now() > FRESH_DEVICE_RETRY_DELAY_MS + 1000)) {
-            logger.info('AppSource', `新设备刚完成注册可能仍在跨集群同步中，等待 ${FRESH_DEVICE_RETRY_DELAY_MS}ms 后重试播放通道...`);
-            await sleepWithSignal(FRESH_DEVICE_RETRY_DELAY_MS, internalSignal);
-            const retrySteps = [
-                ...VIDEO_MODEL_APIS.map(apiBase => ({ kind: 'single', apiBase })),
-                { kind: 'multi', apiBase: VIDEO_API },
-                { kind: 'multi', apiBase: 'https://api5-normal-lq.fqnovel.com/novel/player/multi_video_model/player/v1' },
-                { kind: 'shortplay', apiBase: SHORTPLAY_API },
-                { kind: 'shortplay', apiBase: 'https://api5-normal-lq.fqnovel.com/novel/player/video_model/v1/' },
-                ...TAB_APIS.map(apiBase => ({ kind: 'tab', apiBase })),
-            ];
-            result = await runPlaybackSteps(retrySteps, vid, payload, device, execRequestJson, deadline, internalSignal);
-        }
+            if (!result.response && result.allEmpty && device?.created_at
+                && (Date.now() - device.created_at < FRESH_DEVICE_SYNC_WINDOW_MS)
+                && (deadline - Date.now() > FRESH_DEVICE_RETRY_DELAY_MS + 1000)) {
+                logger.info('AppSource', `新设备刚完成注册可能仍在跨集群同步中，等待 ${FRESH_DEVICE_RETRY_DELAY_MS}ms 后重试播放通道...`);
+                await sleepWithSignal(FRESH_DEVICE_RETRY_DELAY_MS, internalSignal);
+                const retrySteps = [
+                    ...VIDEO_MODEL_APIS.map(apiBase => ({ kind: 'single', apiBase })),
+                    { kind: 'multi', apiBase: VIDEO_API },
+                    { kind: 'multi', apiBase: 'https://api5-normal-lq.fqnovel.com/novel/player/multi_video_model/player/v1' },
+                    { kind: 'shortplay', apiBase: SHORTPLAY_API },
+                    { kind: 'shortplay', apiBase: 'https://api5-normal-lq.fqnovel.com/novel/player/video_model/v1/' },
+                    ...TAB_APIS.map(apiBase => ({ kind: 'tab', apiBase })),
+                ];
+                result = await runPlaybackSteps(retrySteps, vid, payload, device, execRequestJson, deadline, internalSignal);
+            }
 
-        if (result.response) {
-            // 任一通道成功即撤销冷却：冷却只是限频窗口的保守估计，上游恢复后不应残留。
-            playbackCooldownByDevKey.delete(devKey);
-            consecutiveCooldownFailures = 0;
-        } else if (result.allEmpty && result.lastError?.code === 'EMPTY_RESPONSE') {
-            // 标记冷却并以冷却错误返回：客户端收到 RATE_LIMIT_COOLDOWN 会走长退避
-            // 而不触发“空响应自动换设备”——避免零信任的新设备绕过熔断继续风暴。
-            markPlaybackCooldown(devKey);
-            // 播放失败自动换设备：先切设备池历史可用设备，池轮换不可用且连续失败时
-            // 注册全新设备（限频防风暴）；客户端退避重试将以新身份（无冷却）直连上游。
-            await autoRotateOnPlaybackFailure(device, execRequestJson, internalSignal);
-            throw Object.assign(new Error('上游风控冷却中，稍后自动恢复'), { code: 'RATE_LIMIT_COOLDOWN', status: 503 });
+            if (result.response) {
+                const currentEntry = result.response.data?.[vid] || entryCache.get(vid)?.entry;
+                if (!currentEntry) throw Object.assign(new Error('App 接口未返回所选分集，已停止取址'), { code: 'MISSING_MODEL' });
+                return currentEntry;
+            }
+            if (!(result.allEmpty && result.lastError?.code === 'EMPTY_RESPONSE')) {
+                throw result.lastError || Object.assign(new Error('App 接口未返回所选分集，已停止取址'), { code: 'MISSING_MODEL' });
+            }
+            // 全链空响应 = 当前设备的播放额度已用尽：等待冷却拿不到片源，只能换全新设备。
+            lastEmptyError = result.lastError;
+            if (attempt >= MAX_DEVICE_RESETS || deadline - Date.now() < 3000) break;
+            try {
+                const fresh = await getPlaybackDevice.rotateDevice(execRequestJson, internalSignal);
+                logger.info('AppSource', `取流全链空响应，已注册全新设备重试（${attempt + 1}/${MAX_DEVICE_RESETS}）: device_id=${fresh.device_id}`);
+            } catch (error) {
+                logger.warn('AppSource', `取流失败后注册新设备未成功: ${error.message}`);
+                break;
+            }
         }
-
-        if (!result.response) {
-            throw result.lastError || Object.assign(new Error('App 接口未返回所选分集，已停止取址'), { code: 'MISSING_MODEL' });
-        }
-        const currentEntry = result.response.data?.[vid] || entryCache.get(vid)?.entry;
-        if (!currentEntry) throw Object.assign(new Error('App 接口未返回所选分集，已停止取址'), { code: 'MISSING_MODEL' });
-        return currentEntry;
+        // 换完设备仍全链空响应：以冷却错误返回，客户端走长退避而不触发自动换设备。
+        throw Object.assign(new Error('上游风控冷却中，稍后自动恢复'), { code: 'RATE_LIMIT_COOLDOWN', status: 503, cause: lastEmptyError });
     })().finally(() => {
         if (inFlightEntryRequests.get(vid) === job) inFlightEntryRequests.delete(vid);
     });

@@ -184,7 +184,7 @@ test('fetchAppPlayUrl retries on EMPTY_RESPONSE from upstream API', async () => 
 });
 
 
-test('fetchAppPlayUrl falls back across single/multi_video_model clusters before falling back to shortplay channel with same device', async () => {
+test('fetchAppPlayUrl trips the empty-response breaker after 3 distinct hosts and falls back to the shortplay channel', async () => {
   const originalRequest = appSource.requestJson;
   appSource.clearEntryCache();
   const urls = [];
@@ -194,8 +194,8 @@ test('fetchAppPlayUrl falls back across single/multi_video_model clusters before
       return { code: 0, device_id_str: '999', install_id_str: '888' };
     }
     urls.push(url);
-    if (urls.length <= 9) {
-      // All single/multi_video_model clusters fail with EMPTY_RESPONSE for device 999
+    if (urls.length <= 3) {
+      // 前 3 个不同主机的单集通道全部空响应 → 判定风控窗口，剩余主链不再尝试
       throw Object.assign(new Error('App upstream returned empty response'), { code: 'EMPTY_RESPONSE' });
     }
     // Succeeded on shortplay fallback with the same registered device
@@ -210,19 +210,14 @@ test('fetchAppPlayUrl falls back across single/multi_video_model clusters before
   try {
     const play = await appSource.fetchAppPlayUrl('20002');
     assert.equal(play.url, 'https://qznovelvod.com/video_20002.mp4');
-    assert.equal(urls.length, 10);
-    // 单集通道（0.16.30 画像）在前，随后旧批量通道，最后短剧通道。
+    assert.equal(urls.length, 4);
+    // 单集通道（0.16.30 画像）前 3 条线路；熔断后直接落到短剧通道。
     assert.ok(urls[0].includes('reading.snssdk.com/novel/player/video_model/v1/'));
     assert.ok(urls[1].includes('api5-normal-sinfonlineb.fqnovel.com/novel/player/video_model/v1/'));
     assert.ok(urls[2].includes('api5-normal-hl.fqnovel.com/novel/player/video_model/v1/'));
-    assert.ok(urls[3].includes('api5-normal-lf.fqnovel.com/novel/player/video_model/v1/'));
-    assert.ok(urls[4].includes('reading.snssdk.com/novel/player/multi_video_model/preload/v1'));
-    assert.ok(urls[5].includes('api5-normal-sinfonlinea.fqnovel.com/novel/player/multi_video_model/player/v1'));
-    assert.ok(urls[6].includes('api5-normal-lq.fqnovel.com/novel/player/multi_video_model/player/v1'));
-    assert.ok(urls[7].includes('is.snssdk.com/novel/player/multi_video_model/player/v1'));
-    assert.ok(urls[8].includes('api5-normal-hl.fqnovel.com/novel/player/multi_video_model/player/v1'));
-    assert.ok(urls[9].includes('api3-normal-sinfonlinea.fqnovel.com/novel/player/video_model/v1/'));
-    assert.ok(urls[9].includes('device_id=999'), 'Fallback request should use the same active device');
+    // lf 单集与 5 条旧批量通道被提前熔断跳过。
+    assert.ok(urls[3].includes('api3-normal-sinfonlinea.fqnovel.com/novel/player/video_model/v1/'));
+    assert.ok(urls[3].includes('device_id=999'), 'Fallback request should use the same active device');
   } finally {
     appSource.requestJson = originalRequest;
     appSource.clearEntryCache();
@@ -364,7 +359,7 @@ test('fetchAppPlayUrl remembers working cluster per device and falls back across
       return { code: 0, device_id_str: '999', install_id_str: '888' };
     }
     urls.push(url);
-    if (url.includes('api5-normal-lq.fqnovel.com/novel/player/multi_video_model/')) {
+    if (url.includes('api5-normal-hl.fqnovel.com/novel/player/video_model/v1/')) {
       return { code: 0, data: { [currentVid]: mockEntry(currentVid) } };
     }
     throw Object.assign(new Error('App upstream returned empty response'), { code: 'EMPTY_RESPONSE' });
@@ -373,9 +368,9 @@ test('fetchAppPlayUrl remembers working cluster per device and falls back across
   try {
     const first = await appSource.fetchAppPlayUrl('40003');
     assert.equal(first.url, 'https://qznovelvod.com/video_40003.mp4');
-    // 单集通道 4 条线路先试，旧批量通道第 3 条（api5-normal-lq）成功。
-    assert.equal(urls.length, 7);
-    assert.ok(urls[6].includes('api5-normal-lq.fqnovel.com'));
+    // 单集通道前 2 条线路空响应（未达 3 主机熔断阈值），第 3 条（api5-normal-hl）成功。
+    assert.equal(urls.length, 3);
+    assert.ok(urls[2].includes('api5-normal-hl.fqnovel.com/novel/player/video_model/v1/'));
 
     // Next episode for same device should prioritize the sticky working cluster first
     urls.length = 0;
@@ -383,7 +378,7 @@ test('fetchAppPlayUrl remembers working cluster per device and falls back across
     const second = await appSource.fetchAppPlayUrl('40004');
     assert.equal(second.url, 'https://qznovelvod.com/video_40004.mp4');
     assert.equal(urls.length, 1);
-    assert.ok(urls[0].includes('api5-normal-lq.fqnovel.com'));
+    assert.ok(urls[0].includes('api5-normal-hl.fqnovel.com/novel/player/video_model/v1/'));
   } finally {
     appSource.requestJson = originalRequest;
     appSource.clearEntryCache();
@@ -409,10 +404,11 @@ test('fetchAppPlayUrl retries across alternative shortplay cluster hosts when pr
   try {
     const play = await appSource.fetchAppPlayUrl('40005');
     assert.equal(play.url, 'https://qznovelvod.com/video_40005.mp4');
-    // 单集 4 条 + 旧批量 5 条全部空响应，短剧通道第 2 条（api5-normal-lq）成功。
-    assert.equal(urls.length, 11);
-    assert.ok(urls[9].includes('api3-normal-sinfonlinea.fqnovel.com/novel/player/video_model/v1/'));
-    assert.ok(urls[10].includes('api5-normal-lq.fqnovel.com/novel/player/video_model/v1/'));
+    // 3 个不同主机的单集通道空响应即熔断（跳过 lf 单集与 5 条旧批量通道），短剧通道
+    // 仍跨集群重试：第 1 条（api3）空响应，第 2 条（api5-normal-lq）成功。
+    assert.equal(urls.length, 5);
+    assert.ok(urls[3].includes('api3-normal-sinfonlinea.fqnovel.com/novel/player/video_model/v1/'));
+    assert.ok(urls[4].includes('api5-normal-lq.fqnovel.com/novel/player/video_model/v1/'));
   } finally {
     appSource.requestJson = originalRequest;
     appSource.clearEntryCache();
@@ -469,8 +465,8 @@ test('fetchAppPlayUrl retries once after brief sync delay when a freshly registe
       return { code: 0, device_id_str: '999001', install_id_str: '888001' };
     }
     playCalls++;
-    // 首轮全链 15 步（4 单集 + 5 旧批量 + 3 短剧 + 3 video_tab）；随后新设备
-    // 同步重试段（4 单集 + 2 批量 + 2 短剧 + 3 目录）第 16 次成功。
+    // 首轮：3 个不同主机空响应即熔断 → 3 单集 + 3 短剧 + 3 video_tab = 9 步；随后新设备
+    // 同步重试段同样熔断 → 3 单集 + 2 短剧 + 3 目录 = 8 步，第 16 次成功。
     if (playCalls <= 15) {
       throw Object.assign(new Error('App upstream returned empty response'), { code: 'EMPTY_RESPONSE' });
     }
@@ -518,24 +514,58 @@ test('video_tab GET fallback signs with same v5 signer and normalizes the respon
   }
 });
 
-test('all-empty playback marks cooldown; next fetch fast-fails without hitting upstream', async () => {
+test('all-empty playback swaps to freshly registered devices and finally reports RATE_LIMIT_COOLDOWN', async () => {
   const { getPlaybackDevice } = require('../../src/server/native/playback-device');
   const originalRequest = appSource.requestJson;
   appSource.clearEntryCache();
+  getPlaybackDevice.reset();
+  let registerCalls = 0;
   let upstreamCalls = 0;
   appSource.requestJson = async (url) => {
-    if (url.includes('register')) return { code: 0, device_id_str: '994001', install_id_str: '888004' };
+    if (url.includes('register')) {
+      registerCalls++;
+      return { code: 0, device_id_str: String(994000 + registerCalls), install_id_str: String(888000 + registerCalls) };
+    }
     upstreamCalls++;
     throw Object.assign(new Error('App 接口返回空响应，可能是签名或设备鉴权问题'), { code: 'EMPTY_RESPONSE' });
   };
   try {
-    // 第一次：全链（multi+shortplay+tab，含新设备同步重试段）空响应 → 标记冷却
-    // 并直接以 RATE_LIMIT_COOLDOWN 返回，客户端据此不再触发自动换设备
+    // 播放额度按设备一次性发放：全链空响应后应换新设备重试，而不是等待冷却；
+    // 换完仍全链空响应才以 RATE_LIMIT_COOLDOWN 返回（客户端据此走长退避）。
     await assert.rejects(appSource.fetchAppPlayUrl('40010'), { code: 'RATE_LIMIT_COOLDOWN' });
-    const afterFirst = upstreamCalls;
-    // 第二次：冷却期内直接快速失败，不再打上游
-    await assert.rejects(appSource.fetchAppPlayUrl('40010', { refresh: true }), { code: 'RATE_LIMIT_COOLDOWN' });
-    assert.equal(upstreamCalls, afterFirst, 'cooldown fast-fail must not hit upstream');
+    assert.ok(registerCalls >= 2, `应至少换一台新设备重试，实际注册 ${registerCalls} 次`);
+    assert.ok(upstreamCalls > 0);
+  } finally {
+    appSource.requestJson = originalRequest;
+    appSource.clearEntryCache();
+    getPlaybackDevice.reset();
+  }
+});
+
+test('all-empty playback succeeds after swapping to a freshly registered device', async () => {
+  const { getPlaybackDevice } = require('../../src/server/native/playback-device');
+  const originalRequest = appSource.requestJson;
+  appSource.clearEntryCache();
+  getPlaybackDevice.reset();
+  let registerCalls = 0;
+  let playCalls = 0;
+  appSource.requestJson = async (url) => {
+    if (url.includes('register')) {
+      registerCalls++;
+      return { code: 0, device_id_str: String(995000 + registerCalls), install_id_str: String(889000 + registerCalls) };
+    }
+    playCalls++;
+    // 首台设备：首轮 9 步 + 新设备同步重试段 8 步全部空响应；换新设备后第 18 次成功。
+    if (playCalls <= 17) {
+      throw Object.assign(new Error('App 接口返回空响应，可能是签名或设备鉴权问题'), { code: 'EMPTY_RESPONSE' });
+    }
+    return { code: 0, data: { '40011': mockEntry('40011') } };
+  };
+  try {
+    const play = await appSource.fetchAppPlayUrl('40011');
+    assert.equal(play.url, 'https://qznovelvod.com/video_40011.mp4');
+    assert.equal(registerCalls, 2, '应恰好换一台新设备');
+    assert.equal(playCalls, 18);
   } finally {
     appSource.requestJson = originalRequest;
     appSource.clearEntryCache();

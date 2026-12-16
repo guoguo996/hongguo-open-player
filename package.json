@@ -127,6 +127,9 @@
     "portable": {
       "artifactName": "${name}-${version}-win-${arch}-portable.${ext}"
     },
+    "asarUnpack": [
+      "node_modules/openhongguo/**/*"
+    ],
     "files": [
       "src/**/*",
       "package.json",
@@ -150,6 +153,7 @@
   "dependencies": {
     "axios": "^1.21.0",
     "express": "^5.3.0",
+    "openhongguo": "^0.4.1",
     "tough-cookie": "^6.1.0",
     "vue": "^3.5.44"
   },

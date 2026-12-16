@@ -1195,9 +1195,49 @@ test('fetchRelatedSeasons retrieves all seasons, deduplicates and sorts ascendin
   }
 });
 
+test('fetchRelatedSeasons prefers official related works and shares the same data with the related-works modal', async () => {
+  const requests = [];
+  const relatedItems = [
+    { series_id: '2', title: '逆江湖第二季', cover: 'https://cover/2.jpg', episode_count: 126, season_label: '第2季', upcoming: false },
+    { series_id: '9', title: '逆江湖！第一季', cover: 'https://cover/9.jpg', episode_count: 133, season_label: '同IP', upcoming: false },
+    { series_id: '3', title: '逆江湖第三季', cover: 'https://cover/3.jpg', episode_count: 110, season_label: '第3季', upcoming: false },
+    { series_id: '4', title: '逆江湖第四季', cover: 'https://cover/4.jpg', episode_count: 0, season_label: '第4季', upcoming: true },
+  ];
+  const state = client(async (url) => {
+    requests.push(url);
+    if (url.endsWith('/related')) return response({ success: true, items: relatedItems, notice: '' });
+    if (url.startsWith('/api/series/')) {
+      return response({ series_id: '1', series_title: '逆江湖', episodes: [{ vid: '1_1', vid_index: 1 }] });
+    }
+    if (url.startsWith('/api/search')) {
+      return response({ results: [{ series_id: '99', series_title: '逆江湖都在江湖上混的', episode_count: 5 }], hasMore: false });
+    }
+    return response({});
+  });
+
+  const series = { series_id: '1', series_title: '逆江湖', cover: 'c1', episodes: [{ vid: '1_1', vid_index: 1 }] };
+  state.activeSeries.value = series;
+  await state.fetchRelatedSeasons(series);
+
+  // 同系列按季升序排在前面（当前季在最前），其它同 IP 作品按接口顺序排在后面
+  assert.deepEqual([...state.relatedSeasons.value.map(s => s.series_id)], ['1', '2', '3', '4', '9']);
+  assert.deepEqual([...state.relatedSeasons.value.map(s => s.seasonLabel)], ['第1季', '第2季', '第3季', '第4季', '同IP']);
+  assert.equal(state.relatedSeasons.value[1].series_title, '逆江湖第二季');
+  assert.equal(state.relatedSeasons.value[1].cover, 'https://cover/2.jpg');
+  assert.equal(state.relatedSeasons.value[1].total, 126);
+  assert.equal(state.relatedSeasons.value[3].upcoming, true);
+  // 有官方相关作品数据时不再走搜索，避免搜索误匹配的其它剧混入系列全季
+  assert.ok(!requests.some(u => u.startsWith('/api/search')));
+
+  await state.loadRelatedWorks();
+  assert.deepEqual([...state.relatedWorks.value.map(w => w.series_id)], ['2', '9', '3', '4']);
+  assert.equal(requests.filter(u => u.endsWith('/related')).length, 1, '相关作品弹窗复用同一份数据请求');
+});
+
 test('selectSeason switches active drama in theater, closes modal and resets sidebar tab', async () => {
   let theaterOpenedWith = null;
   const state = client(async (url) => {
+    if (url.endsWith('/related')) return response({ success: true, items: [], notice: '' });
     if (url.startsWith('/api/series/')) {
       const id = url.split('/').pop();
       theaterOpenedWith = id;
@@ -1293,6 +1333,8 @@ test('index.html and app.css include multi-season navigation and text selection 
   // Verify sidebar view tabs and seasons panel
   assert.ok(html.includes('sidebar-view-tabs'), 'sidebar-view-tabs must be present');
   assert.ok(html.includes('sidebar-seasons-panel'), 'sidebar-seasons-panel must be present');
+  assert.ok(html.includes('sidebar-reserve-btn'), 'sidebar seasons list must include reserve action');
+  assert.ok(html.includes('askReserve(season)'), 'reserve action must reuse askReserve');
 
   // Verify copy title button in drama modal
   assert.ok(html.includes('modal-copy-btn'), 'modal-copy-btn must be present');
