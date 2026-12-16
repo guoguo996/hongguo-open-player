@@ -29,7 +29,7 @@
       const source = media.addSourceBuffer(MIME);
       media.duration = duration;
       const response = await fetch(url, { signal: controller.signal });
-      if (!response.ok || !response.body) throw new Error('视频转换流不可用');
+      if (!response.ok || !response.body) throw new Error(`视频转换流不可用（HTTP ${response.status}）`);
       reader = response.body.getReader();
       while (!stopped) {
         const { value, done } = await reader.read();
@@ -37,7 +37,7 @@
         await new Promise((resolve, reject) => {
           const cleanup = () => { source.removeEventListener('updateend', success); source.removeEventListener('error', failure); controller.signal.removeEventListener('abort', cancelled); };
           const success = () => { cleanup(); resolve(); };
-          const failure = () => { cleanup(); reject(new Error('视频片段无法解码')); };
+          const failure = () => { cleanup(); reject(new Error(`视频片段无法解码（片段 ${value?.byteLength || 0} 字节）`)); };
           const cancelled = () => { cleanup(); reject(new DOMException('Cancelled', 'AbortError')); };
           source.addEventListener('updateend', success, { once: true });
           source.addEventListener('error', failure, { once: true });

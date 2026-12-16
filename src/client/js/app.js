@@ -1790,9 +1790,9 @@ const app = createApp({
         const errData = await probe.json().catch(() => null);
         if (recommendStreamUrl.value !== streamUrl) return;
         if (errData?.code === 'BYTEVC2_PROGRESSIVE' && window.Bytevc2Stream?.supported() && Number(errData.duration) > 0) {
-          bytevc2Fallback = () => {
+          bytevc2Fallback = (error) => {
             if (video !== recommendVideoEl.value || recommendStreamUrl.value !== streamUrl) return;
-            reportClientLog('WARN', '预览 ByteVC2 分片播放失败，回退至完整转换');
+            reportClientLog('WARN', `预览 ByteVC2 分片播放失败，回退至完整转换：${error?.message || error || '未知错误'}`);
             bytevc2Session?.stop();
             bytevc2Session = null;
             bytevc2Fallback = null;
@@ -3272,7 +3272,11 @@ const app = createApp({
       if (e?.target && e.target !== videoEl.value) return;
       // 起播失败必须立刻结束切集期：否则中央 ▶ 与控制条会被屏蔽到 15 秒兜底定时器到期
       endEpisodeSwitch();
-      if (bytevc2Session && bytevc2Fallback) { bytevc2Fallback(); return; }
+      if (bytevc2Session && bytevc2Fallback) {
+        const mediaError = videoEl.value?.error;
+        bytevc2Fallback(new Error(`播放器报错 code=${mediaError?.code ?? '未知'}, message=${mediaError?.message || ''}`));
+        return;
+      }
       const code = videoEl.value?.error?.code;
       const message = videoEl.value?.error?.message || '';
       // 本地直连失败（文件被移动/删除/损坏）：退出本地直连，回退流式解密通道重试，
@@ -3313,9 +3317,9 @@ const app = createApp({
                 const video = videoEl.value;
                 const progressiveUrl = streamUrl.replace(/([?&])mse=1(?=&|$)/, '$1mse=stream');
                 bytevc2Session?.stop();
-                bytevc2Fallback = () => {
+                bytevc2Fallback = (error) => {
                   if (video !== videoEl.value || currentStreamUrl.value !== streamUrl) return;
-                  reportClientLog('WARN', 'ByteVC2 分片播放失败，回退至完整转换');
+                  reportClientLog('WARN', `ByteVC2 分片播放失败，回退至完整转换：${error?.message || error || '未知错误'}`);
                   const position = video.currentTime || 0;
                   pendingResumeSec = position;
                   bytevc2Session?.stop();

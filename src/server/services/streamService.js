@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 const axios = require('axios');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const rangeMedia = require('./rangeMedia');
@@ -24,6 +27,8 @@ class StreamService {
     this.fragmentCache = new Map();
     this.maxCacheBytes = 128 * 1024 * 1024;
     this.maxCacheCount = 15; // 保持最近播放的 15 集，约 100MB 内存占用
+    // 单集转码结果超过内存上限时落盘，避免被 LRU 立刻淘汰导致每次 Range 请求重新转码
+    this.diskCacheDir = options.diskCacheDir || path.join(os.tmpdir(), 'hongguo-player-plus', 'full-transcode');
     // 正在下载解密中的 Promise 映射，避免并发 Range 请求重复下载
     this.inFlight = new Map();
     this.prefetchTimers = new Map();
@@ -244,7 +249,13 @@ class StreamService {
       const entry = this.cache.get(key);
       this.cache.delete(key);
       this.cache.set(key, entry);
-      return Promise.resolve(entry.buffer);
+      if (entry.buffer) return Promise.resolve(entry.buffer);
+      // 落盘条目：读回内存即可直接分片响应，不必重新下载+转码（4 分钟 1080p 约 39 秒）
+      return fs.promises.readFile(entry.path).catch(error => {
+        logger.warn('StreamService', `磁盘缓存读取失败，重新转码: vid=${vid}, ${error.message}`);
+        this.dropCacheEntry(key);
+        return this.getDecryptedBuffer(vid, quality, { signal, background, allowHevc });
+      });
     }
     let job = this.inFlight.get(key);
     if (job?.controller.signal.aborted) { this.inFlight.delete(key); job = null; }
@@ -316,7 +327,20 @@ class StreamService {
       ? await this.transcode(buffer, key, signal, playInfo.duration)
       : decryptMp4Buffer(buffer, key);
     logger.info('StreamService', `[Decrypt] 全集视频${shouldTranscode ? '转码' : '解密'}完成: vid=${vid}, 输入=${buffer.length} 字节, 输出=${decrypted.length} 字节, 耗时=${Date.now() - tDecrypt}ms, 总耗时=${Date.now() - t0}ms`);
-    this.cache.set(this.cacheKey(vid, quality, allowHevc), { buffer: decrypted, size: decrypted.length });
+    const cacheKey = this.cacheKey(vid, quality, allowHevc);
+    if (decrypted.length > this.maxCacheBytes) {
+      // 单集结果超过内存缓存上限：落盘保存，避免 pruneCache 立刻淘汰后每次请求都重新转码
+      try {
+        const file = await this.writeDiskCache(cacheKey, decrypted);
+        this.cache.set(cacheKey, { path: file, size: decrypted.length });
+        logger.info('StreamService', `[Decrypt] 结果超过内存上限，已写入磁盘缓存: vid=${vid}, 文件=${file}`);
+      } catch (error) {
+        logger.warn('StreamService', `磁盘缓存写入失败，回退内存缓存: vid=${vid}, ${error.message}`);
+        this.cache.set(cacheKey, { buffer: decrypted, size: decrypted.length });
+      }
+    } else {
+      this.cache.set(cacheKey, { buffer: decrypted, size: decrypted.length });
+    }
     this.pruneCache();
     return decrypted;
   }
@@ -328,7 +352,7 @@ class StreamService {
     for (const job of this.inFlight.values()) job.controller.abort(new Error('Player stopped'));
     this.planPrefetch?.abort();
     for (const controller of this.streamControllers) controller.abort(new Error('Player stopped'));
-    this.cache.clear();
+    for (const key of [...this.cache.keys()]) this.dropCacheEntry(key);
     this.fragmentCache.clear();
     this.plans.clear();
     this.consumedRefreshes.clear();
@@ -386,11 +410,33 @@ class StreamService {
    */
   pruneCache() {
     let bytes = [...this.cache.values()].reduce((sum, entry) => sum + entry.size, 0);
-    while (this.cache.size > this.maxCacheCount || bytes > this.maxCacheBytes) {
+    // 永远保留最近一条：单集结果超过上限时若连它也淘汰，
+    // 后续每次 Range 请求（续播/拖动）都会重新下载并转码（实测 4 分钟 1080p 约 39 秒）。
+    while (this.cache.size > 1 && (this.cache.size > this.maxCacheCount || bytes > this.maxCacheBytes)) {
       const oldestKey = this.cache.keys().next().value;
       bytes -= this.cache.get(oldestKey).size;
-      this.cache.delete(oldestKey);
+      this.dropCacheEntry(oldestKey);
     }
+  }
+
+  diskCachePath(key) {
+    const safe = String(key).replace(/[^a-zA-Z0-9._-]/g, '_');
+    return path.join(this.diskCacheDir, `${safe}.mp4`);
+  }
+
+  async writeDiskCache(key, buffer) {
+    await fs.promises.mkdir(this.diskCacheDir, { recursive: true });
+    const file = this.diskCachePath(key);
+    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    await fs.promises.writeFile(tmp, buffer);
+    await fs.promises.rename(tmp, file);
+    return file;
+  }
+
+  dropCacheEntry(key) {
+    const entry = this.cache.get(key);
+    this.cache.delete(key);
+    if (entry?.path) fs.promises.unlink(entry.path).catch(() => {});
   }
 
   /**
@@ -545,11 +591,11 @@ class StreamService {
         this.plans.delete(this.cacheKey(vid, quality, true));
         this.plans.delete(this.cacheKey(vid, quality, false));
         this.plans.delete(String(vid));
-        this.cache.delete(this.cacheKey(vid, quality, true));
-        this.cache.delete(this.cacheKey(vid, quality, false));
+        this.dropCacheEntry(this.cacheKey(vid, quality, true));
+        this.dropCacheEntry(this.cacheKey(vid, quality, false));
         this.fragmentCache.delete(this.cacheKey(vid, quality, true));
         this.fragmentCache.delete(this.cacheKey(vid, quality, false));
-        this.cache.delete(String(vid));
+        this.dropCacheEntry(String(vid));
         appSource.clearEntryCache?.(vid);
         logger.info('StreamService', `收到单次有效刷新指令，已清空播放计划与模型缓存: vid=${vid}, token=${refreshToken}`);
         while (this.consumedRefreshes.size > 200) {

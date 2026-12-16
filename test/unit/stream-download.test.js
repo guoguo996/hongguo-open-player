@@ -44,3 +44,33 @@ test('range downloads handle tiny files and CDNs ignoring or truncating ranges',
 test('media downloads reject loopback destinations by default', async () => {
   await assert.rejects(new StreamService().downloadWithParallelRanges('http://127.0.0.1/'), /公网/);
 });
+
+test('pruneCache keeps the newest oversized entry instead of evicting it', () => {
+  const service = new StreamService();
+  service.maxCacheBytes = 10;
+  service.cache.set('old', { buffer: Buffer.alloc(8), size: 8 });
+  service.cache.set('new', { buffer: Buffer.alloc(20), size: 20 });
+  service.pruneCache();
+  assert.deepEqual([...service.cache.keys()], ['new']);
+});
+
+test('oversized results spill to disk and later requests read them back', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { normalizeDownloadQuality } = require('../../src/server/native/download-quality');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-stream-disk-'));
+  const service = new StreamService({ diskCacheDir: dir });
+  const key = service.cacheKey('123', normalizeDownloadQuality('auto'), true);
+  const payload = Buffer.from('full-transcode-result');
+  const file = await service.writeDiskCache(key, payload);
+  service.cache.set(key, { path: file, size: payload.length });
+
+  const buffer = await service.getDecryptedBuffer('123');
+  assert.equal(buffer.toString(), 'full-transcode-result');
+
+  service.shutdown();
+  for (let i = 0; i < 50 && fs.existsSync(file); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(fs.existsSync(file), false, 'shutdown 应清理磁盘缓存文件');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

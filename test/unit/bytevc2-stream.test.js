@@ -3,12 +3,15 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-function createPlayer(fetch) {
+function createPlayer(fetch, options = {}) {
   let media;
   const revoked = [];
   class Source extends EventTarget {
     constructor() { super(); this.chunks = []; }
-    appendBuffer(data) { this.chunks.push([...data]); queueMicrotask(() => this.dispatchEvent(new Event('updateend'))); }
+    appendBuffer(data) {
+      this.chunks.push([...data]);
+      queueMicrotask(() => this.dispatchEvent(new Event(options.failAppend ? 'error' : 'updateend')));
+    }
   }
   class Media extends EventTarget {
     static isTypeSupported() { return true; }
@@ -56,4 +59,23 @@ test('stopping a pending stream cancels it without triggering fallback', async (
   assert.equal(cancelled, true);
   assert.equal(fallback, false);
   assert.deepEqual(fixture.revoked, ['blob:test']);
+});
+
+test('failed conversion streams report the HTTP status to the fallback', async () => {
+  const fixture = createPlayer(async () => ({ ok: false, status: 503, body: null }));
+  let error;
+  fixture.player.start({}, '/stream', 46, e => { error = e; });
+  fixture.media().dispatchEvent(new Event('sourceopen'));
+  for (let i = 0; i < 10 && !error; i++) await tick();
+  assert.match(error.message, /503/);
+});
+
+test('undecodable fragments report their size to the fallback', async () => {
+  const body = new ReadableStream({ start(c) { c.enqueue(Uint8Array.of(1, 2, 3)); c.close(); } });
+  const fixture = createPlayer(async () => ({ ok: true, body }), { failAppend: true });
+  let error;
+  fixture.player.start({}, '/stream', 46, e => { error = e; });
+  fixture.media().dispatchEvent(new Event('sourceopen'));
+  for (let i = 0; i < 10 && !error; i++) await tick();
+  assert.match(error.message, /3 字节/);
 });
