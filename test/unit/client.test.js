@@ -1198,16 +1198,17 @@ test('fetchRelatedSeasons retrieves all seasons, deduplicates and sorts ascendin
 test('fetchRelatedSeasons prefers official related works and shares the same data with the related-works modal', async () => {
   const requests = [];
   const relatedItems = [
-    { series_id: '2', title: '逆江湖第二季', cover: 'https://cover/2.jpg', episode_count: 126, season_label: '第2季', upcoming: false },
+    { series_id: '2', title: '逆江湖之苍生为局第二季', cover: 'https://cover/2.jpg', episode_count: 126, season_label: '第2季', upcoming: false },
     { series_id: '9', title: '逆江湖！第一季', cover: 'https://cover/9.jpg', episode_count: 133, season_label: '同IP', upcoming: false },
-    { series_id: '3', title: '逆江湖第三季', cover: 'https://cover/3.jpg', episode_count: 110, season_label: '第3季', upcoming: false },
-    { series_id: '4', title: '逆江湖第四季', cover: 'https://cover/4.jpg', episode_count: 0, season_label: '第4季', upcoming: true },
+    { series_id: '8', title: '逆江湖之苍生第一季', cover: 'https://cover/8.jpg', episode_count: 100, season_label: '同IP', upcoming: false },
+    { series_id: '3', title: '逆江湖之苍生为局第三季', cover: 'https://cover/3.jpg', episode_count: 110, season_label: '第3季', upcoming: false },
+    { series_id: '4', title: '逆江湖之苍生为局第四季', cover: 'https://cover/4.jpg', episode_count: 0, season_label: '第4季', upcoming: true },
   ];
   const state = client(async (url) => {
     requests.push(url);
     if (url.endsWith('/related')) return response({ success: true, items: relatedItems, notice: '' });
     if (url.startsWith('/api/series/')) {
-      return response({ series_id: '1', series_title: '逆江湖', episodes: [{ vid: '1_1', vid_index: 1 }] });
+      return response({ series_id: '1', series_title: '逆江湖之苍生为局', episodes: [{ vid: '1_1', vid_index: 1 }] });
     }
     if (url.startsWith('/api/search')) {
       return response({ results: [{ series_id: '99', series_title: '逆江湖都在江湖上混的', episode_count: 5 }], hasMore: false });
@@ -1215,23 +1216,83 @@ test('fetchRelatedSeasons prefers official related works and shares the same dat
     return response({});
   });
 
-  const series = { series_id: '1', series_title: '逆江湖', cover: 'c1', episodes: [{ vid: '1_1', vid_index: 1 }] };
+  const series = { series_id: '1', series_title: '逆江湖之苍生为局', cover: 'c1', episodes: [{ vid: '1_1', vid_index: 1 }] };
   state.activeSeries.value = series;
   await state.fetchRelatedSeasons(series);
 
-  // 同系列按季升序排在前面（当前季在最前），其它同 IP 作品按接口顺序排在后面
-  assert.deepEqual([...state.relatedSeasons.value.map(s => s.series_id)], ['1', '2', '3', '4', '9']);
-  assert.deepEqual([...state.relatedSeasons.value.map(s => s.seasonLabel)], ['第1季', '第2季', '第3季', '第4季', '同IP']);
-  assert.equal(state.relatedSeasons.value[1].series_title, '逆江湖第二季');
+  // 系列全季沿用接口顺序（与相关作品弹窗一致），当前剧按季号插入自己的位置
+  assert.deepEqual([...state.relatedSeasons.value.map(s => s.series_id)], ['1', '2', '9', '8', '3', '4']);
+  assert.deepEqual([...state.relatedSeasons.value.map(s => s.seasonLabel)], ['第1季', '第2季', '同IP', '同IP', '第3季', '第4季']);
+  assert.equal(state.relatedSeasons.value[1].series_title, '逆江湖之苍生为局第二季');
   assert.equal(state.relatedSeasons.value[1].cover, 'https://cover/2.jpg');
   assert.equal(state.relatedSeasons.value[1].total, 126);
-  assert.equal(state.relatedSeasons.value[3].upcoming, true);
+  assert.equal(state.relatedSeasons.value.find(s => s.series_id === '4').upcoming, true);
   // 有官方相关作品数据时不再走搜索，避免搜索误匹配的其它剧混入系列全季
   assert.ok(!requests.some(u => u.startsWith('/api/search')));
 
   await state.loadRelatedWorks();
-  assert.deepEqual([...state.relatedWorks.value.map(w => w.series_id)], ['2', '9', '3', '4']);
+  assert.deepEqual([...state.relatedWorks.value.map(w => w.series_id)], ['2', '9', '8', '3', '4']);
   assert.equal(requests.filter(u => u.endsWith('/related')).length, 1, '相关作品弹窗复用同一份数据请求');
+});
+
+test('fetchRelatedSeasons places a trailing-digit season title at its real position', async () => {
+  const relatedItems = [
+    { series_id: '1', title: '千橘砸途，结伴同行的时光', cover: 'c1', episode_count: 112, season_label: '第1季' },
+    { series_id: '2', title: '千橘砸途，结伴同行的时光2', cover: 'c2', episode_count: 101, season_label: '第2季' },
+    { series_id: '3', title: '千橘砸途，结伴同行的时光3', cover: 'c3', episode_count: 116, season_label: '第3季' },
+    { series_id: '5', title: '千橘砸途，结伴同行的时光5', cover: 'c5', episode_count: 0, season_label: '第5季', upcoming: true },
+    { series_id: '6', title: '从小学三年级开始的完美人生！第一季', cover: 'c6', episode_count: 137, season_label: '同IP' },
+    { series_id: '7', title: '我从小学三年级开始的完美人生', cover: 'c7', episode_count: 131, season_label: '同IP' },
+  ];
+  const state = client(async (url) => {
+    if (url.endsWith('/related')) return response({ success: true, items: relatedItems, notice: '' });
+    return response({});
+  });
+
+  const series = {
+    series_id: '4',
+    series_title: '千橘砸途，结伴同行的时光4',
+    cover: 'c4',
+    episodes: Array.from({ length: 114 }, (_, i) => ({ vid: 'v' + (i + 1), vid_index: i + 1 })),
+  };
+  state.activeSeries.value = series;
+  await state.fetchRelatedSeasons(series);
+
+  assert.equal(state.seriesBaseTitle.value, '千橘砸途，结伴同行的时光');
+  // 正在播放的第 4 季应排在自己的季位上，而不是默认当成第 1 季排到最前
+  assert.deepEqual([...state.relatedSeasons.value.map(s => s.series_id)], ['1', '2', '3', '4', '5', '6', '7']);
+  assert.deepEqual([...state.relatedSeasons.value.map(s => s.seasonLabel)], ['第1季', '第2季', '第3季', '第4季', '第5季', '同IP', '同IP']);
+  assert.equal(state.relatedSeasons.value[3].total, 114);
+});
+
+test('fetchRelatedSeasons keeps API order when a series mixes title prefixes', async () => {
+  const relatedItems = [
+    { series_id: '2', title: '重生2004：微风刺痛青春第二季', cover: 'c2', episode_count: 110, season_label: '第2季' },
+    { series_id: '3', title: '重生2004：微风刺痛青春第三季', cover: 'c3', episode_count: 142, season_label: '第3季' },
+    { series_id: '4', title: '风起2004：微风刺痛青春四季', cover: 'c4', episode_count: 112, season_label: '第4季' },
+    { series_id: '5', title: '重生2004：微风刺痛青春第五季', cover: 'c5', episode_count: 109, season_label: '第5季' },
+    { series_id: '6', title: '重生2004：微风刺痛青春第六季', cover: 'c6', episode_count: 113, season_label: '第6季' },
+    { series_id: '7', title: '风起2004：微风刺痛青春七季', cover: 'c7', episode_count: 118, season_label: '第7季' },
+    { series_id: '9', title: '风起2004：微风刺痛青春九季', cover: 'c9', episode_count: 0, season_label: '第9季', upcoming: true },
+  ];
+  const state = client(async (url) => {
+    if (url.endsWith('/related')) return response({ success: true, items: relatedItems, notice: '' });
+    return response({});
+  });
+
+  const series = {
+    series_id: '8',
+    series_title: '风起2004：微风刺痛青春八季',
+    cover: 'c8',
+    episodes: Array.from({ length: 106 }, (_, i) => ({ vid: 'v' + (i + 1), vid_index: i + 1 })),
+  };
+  state.activeSeries.value = series;
+  await state.fetchRelatedSeasons(series);
+
+  // 与「相关作品」弹窗顺序完全一致：接口顺序 + 当前剧按季号插入第 7 季与第 9 季之间
+  assert.deepEqual([...state.relatedSeasons.value.map(s => s.series_id)], ['2', '3', '4', '5', '6', '7', '8', '9']);
+  assert.equal(state.relatedSeasons.value[6].seasonLabel, '第8季');
+  assert.equal(state.relatedSeasons.value[6].total, 106);
 });
 
 test('selectSeason switches active drama in theater, closes modal and resets sidebar tab', async () => {

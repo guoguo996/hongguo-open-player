@@ -2207,8 +2207,29 @@ const app = createApp({
         .replace(/\s+/g, '');
     }
 
+    // 剧名末尾直接带数字（如「千橘砸途，结伴同行的时光4」）：官方接口不会返回当前剧的季标签，
+    // 不识别会把第 4 季当成第 1 季，导致系列全季把当前剧排到最前面。
+    function parseTrailingDigitSeason(rawTitle) {
+      const title = String(rawTitle || '').trim();
+      const match = title.match(/[（(【\s:：·_—\-]*([0-9]{1,3})[）)】\s]*$/);
+      if (!match) return null;
+      const num = parseChineseNumber(match[1]);
+      if (!num || num < 1 || num > 100) return null;
+      const rawBase = title.slice(0, match.index).trim();
+      const baseTitle = rawBase.replace(/[\s:：·_—\-]+$/, '').trim();
+      if (baseTitle.length < 2) return null;
+      return { baseTitle, seasonNum: num, seasonLabel: `第${num}季`, isExplicit: true };
+    }
+
+    // 宽松版季解析：先按显式「第N季/部/期」解析，再识别末尾数字的季号。
+    function parseSeasonInfoLoose(rawTitle) {
+      const parsed = parseSeasonInfo(rawTitle);
+      if (parsed.isExplicit) return parsed;
+      return parseTrailingDigitSeason(rawTitle) || parsed;
+    }
+
     function makeCurrentSeasonItem(series) {
-      const { seasonNum, seasonLabel, isExplicit } = parseSeasonInfo(series.series_title);
+      const { seasonNum, seasonLabel, isExplicit } = parseSeasonInfoLoose(series.series_title);
       return {
         series_id: series.series_id,
         series_title: series.series_title,
@@ -2218,7 +2239,9 @@ const app = createApp({
         tags: series.tags,
         seasonNum,
         seasonLabel,
-        isExplicit
+        isExplicit,
+        // 当前剧是正传季（季号来自剧名），参与季号插入排序
+        hasApiSeason: true
       };
     }
 
@@ -2231,7 +2254,7 @@ const app = createApp({
 
     // 相关作品接口条目 → 系列全季卡片结构，字段与弹窗列表一一对应（标题/封面/集数/季标签）。
     function relatedWorkToSeason(work) {
-      const parsed = parseSeasonInfo(work.title || '');
+      const parsed = parseSeasonInfoLoose(work.title || '');
       let seasonNum = parsed.seasonNum;
       let isExplicit = parsed.isExplicit;
       const labelNum = parseSeasonNumberFromLabel(work.season_label);
@@ -2249,6 +2272,8 @@ const app = createApp({
         seasonNum,
         seasonLabel: work.season_label || `第${seasonNum}季`,
         isExplicit,
+        // 接口季标签带「第N季」才算正传季；「同IP」这类标签视为其它相关作品
+        hasApiSeason: labelNum !== null,
         upcoming: Boolean(work.upcoming),
         disable_play: Boolean(work.disable_play),
       };
@@ -2265,42 +2290,50 @@ const app = createApp({
       return result;
     }
 
-    // 排序与「相关作品」弹窗保持一致：当前播放的同一系列排在前面（按季升序），
-    // 其它同 IP / 相关作品按接口返回顺序排在后面。
+    // 系列全季完全沿用「相关作品」接口的返回顺序（弹窗显示的就是这份顺序），
+    // 只把当前播放的剧按季号插入到它在季序列中的位置；之前用剧名主体分组再排序，
+    // 遇到「重生2004…」与「风起2004…」这类前缀不同但同属一系列的剧会被拆散重排。
     function buildSeasonsFromRelated(currentItem, items, extraSeasons = []) {
-      const { baseTitle } = parseSeasonInfo(currentItem?.series_title || '');
-      const normBase = normalizeBaseTitle(baseTitle);
-      const isSameSeries = (season) => {
-        const base = normalizeBaseTitle(parseSeasonInfo(season?.series_title || '').baseTitle);
-        if (!base || !normBase) return false;
-        return base === normBase
-          || (normBase.length >= 4 && base.includes(normBase))
-          || (base.length >= 4 && normBase.includes(base));
-      };
-      const sameSeries = [];
-      const others = [];
+      const ordered = [];
       const seen = new Set();
-      const add = (item) => {
+      for (const work of items) {
+        const season = relatedWorkToSeason(work);
+        const id = String(season.series_id || '');
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        ordered.push(season);
+      }
+
+      // 当前剧标题没有明确季号时默认按第 1 季；若接口已返回同季号（接口不返回当前剧本身），
+      // 按季号缺口推断真实季号，避免把非第 1 季的当前剧插到最前面。
+      const apiSeasons = ordered.filter(entry => entry.hasApiSeason);
+      if (currentItem && !currentItem.isExplicit && apiSeasons.length) {
+        const used = new Set(apiSeasons.map(entry => entry.seasonNum));
+        if (used.has(currentItem.seasonNum)) {
+          const max = Math.max(...used);
+          for (let n = 1; n <= max + 1; n++) {
+            if (used.has(n)) continue;
+            currentItem.seasonNum = n;
+            currentItem.seasonLabel = `第${n}季`;
+            currentItem.isExplicit = true;
+            break;
+          }
+        }
+      }
+
+      // 插入规则：排在第一个「季号更大的正传季」或第一个「其它相关作品」之前。
+      const insertBySeason = (item) => {
         if (!item || !item.series_id) return;
         const id = String(item.series_id);
         if (seen.has(id)) return;
         seen.add(id);
-        if (isSameSeries(item)) sameSeries.push(item);
-        else others.push(item);
+        const index = ordered.findIndex(entry => !entry.hasApiSeason || entry.seasonNum > item.seasonNum);
+        if (index < 0) ordered.push(item);
+        else ordered.splice(index, 0, item);
       };
-      add(currentItem);
-      for (const work of items) add(relatedWorkToSeason(work));
-      for (const season of extraSeasons) add(season);
-      sameSeries.sort((a, b) => {
-        if (a.seasonNum !== b.seasonNum) return a.seasonNum - b.seasonNum;
-        const aCurrent = String(a.series_id) === String(currentItem?.series_id);
-        const bCurrent = String(b.series_id) === String(currentItem?.series_id);
-        if (aCurrent !== bCurrent) return aCurrent ? -1 : 1;
-        if (a.isExplicit && !b.isExplicit) return -1;
-        if (!a.isExplicit && b.isExplicit) return 1;
-        return 0;
-      });
-      return sameSeries.concat(others);
+      insertBySeason(currentItem);
+      for (const season of extraSeasons) insertBySeason(season);
+      return ordered;
     }
 
     // 相关作品刷新后同步更新「系列全季」，保证两处展示的数据始终一致。
@@ -2309,7 +2342,7 @@ const app = createApp({
     function syncSeasonsFromRelatedWorks(items) {
       const series = activeSeries.value;
       if (!series?.series_title || !Array.isArray(items) || items.length === 0) return;
-      const { baseTitle } = parseSeasonInfo(series.series_title);
+      const { baseTitle } = parseSeasonInfoLoose(series.series_title);
       const existing = seasonsCache.get(baseTitle) || relatedSeasons.value || [];
       const result = buildSeasonsFromRelated(makeCurrentSeasonItem(series), items, existing);
       seasonsCache.set(baseTitle, result);
@@ -2323,7 +2356,7 @@ const app = createApp({
         return;
       }
       const requestId = ++currentSeasonsRequest;
-      const { baseTitle } = parseSeasonInfo(series.series_title);
+      const { baseTitle } = parseSeasonInfoLoose(series.series_title);
       seriesBaseTitle.value = baseTitle;
       const currentItem = makeCurrentSeasonItem(series);
 
