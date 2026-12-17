@@ -53,6 +53,36 @@ function toMs(value) {
   return num < 1e12 ? Math.round(num * 1000) : Math.round(num);
 }
 
+// multi-detail 的 first_online_time / first_visible_time 是按端 ID 映射的 JSON 字符串
+//（如 {"8662":1787933280,"13":1787933280}）。优先红果端 8662，其次 13，再回退任意有效值。
+function pickEpochFromMap(raw) {
+  if (!raw) return 0;
+  let map = raw;
+  if (typeof raw === 'string') {
+    try { map = JSON.parse(raw); } catch (_) { return 0; }
+  }
+  if (!map || typeof map !== 'object') return 0;
+  const preferred = map['8662'] ?? map['13'];
+  if (Number(preferred) > 0) return toMs(preferred);
+  for (const value of Object.values(map)) {
+    if (Number(value) > 0) return toMs(value);
+  }
+  return 0;
+}
+
+/** 上线时间：优先各端首次上线/首次可见时间，缺失时回退 create_time（ISO 时间或时间戳）。 */
+function extractOnlineTime(row) {
+  const direct = pickEpochFromMap(row?.first_online_time) || pickEpochFromMap(row?.first_visible_time);
+  if (direct) return direct;
+  const created = row?.create_time;
+  if (typeof created === 'number') return toMs(created);
+  if (typeof created === 'string' && created.trim()) {
+    const parsed = Date.parse(created);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
 /** 播放进度/时长字段上游恒为毫秒，直接取整，不做秒/毫秒猜测。 */
 const plainMs = value => {
   const num = Number(value);
@@ -504,7 +534,7 @@ function createAccountService(options = {}) {
     const map = new Map();
     for (const row of rows) {
       const id = digits(row?.book_id || row?.series_id);
-      if (id) map.set(id, { title: str(row.book_name || row.series_title), cover: normalizeCover(row.thumb_url || row.series_cover_url || row.cover), episode_count: Number(row.episode_cnt) || 0, abstract: str(row.abstract) });
+      if (id) map.set(id, { title: str(row.book_name || row.series_title), cover: normalizeCover(row.thumb_url || row.series_cover_url || row.cover), episode_count: Number(row.episode_cnt) || 0, abstract: str(row.abstract), online_at: extractOnlineTime(row) });
     }
     return map;
   }
@@ -753,10 +783,35 @@ function createAccountService(options = {}) {
               upcoming: contentType === 1007,
               season_label: str(row.tag_info?.text) || (row.season_index ? `第${row.season_index}季` : ''),
               disable_play: Boolean(row.disable_play),
+              online_at: 0,
             });
           }
         }
-        return { success: true, items, notice: items.length ? '' : '暂无相关作品', error: '' };
+        // 相关作品行本身没有上线时间字段：用 multi-detail 批量补齐（含当前剧自身，供系列全季当前季展示）。
+        // 补拉失败不影响列表本身，只缺少上线时间。
+        let selfOnlineAt = 0;
+        if (items.length || id) {
+          try {
+            const ids = [id, ...items.map(item => item.series_id)].filter((v, i, arr) => v && arr.indexOf(v) === i);
+            const meta = new Map();
+            for (let start = 0; start < ids.length; start += 50) {
+              const metaPayload = await apiRequest('/reading/bookapi/multi-detail/v1/', {
+                book_id: ids.slice(start, start + 50).join(','),
+                book_type: '2',
+              });
+              for (const [key, value] of extractMultiDetail(metaPayload)) meta.set(key, value);
+            }
+            for (const item of items) {
+              const extra = meta.get(item.series_id);
+              if (extra?.online_at) item.online_at = extra.online_at;
+              if (!item.episode_count && extra?.episode_count) item.episode_count = extra.episode_count;
+            }
+            selfOnlineAt = meta.get(id)?.online_at || 0;
+          } catch (error) {
+            logger.warn('Account', `相关作品上线时间补充失败: ${safeMessage(error)}`);
+          }
+        }
+        return { success: true, items, self_online_at: selfOnlineAt, notice: items.length ? '' : '暂无相关作品', error: '' };
       } catch (error) {
         lastError = error;
         logger.warn('Account', `相关作品获取失败(host=${host}): ${safeMessage(error)}`);

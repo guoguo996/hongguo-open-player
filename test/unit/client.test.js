@@ -1198,7 +1198,7 @@ test('fetchRelatedSeasons retrieves all seasons, deduplicates and sorts ascendin
 test('fetchRelatedSeasons prefers official related works and shares the same data with the related-works modal', async () => {
   const requests = [];
   const relatedItems = [
-    { series_id: '2', title: '逆江湖之苍生为局第二季', cover: 'https://cover/2.jpg', episode_count: 126, season_label: '第2季', upcoming: false },
+    { series_id: '2', title: '逆江湖之苍生为局第二季', cover: 'https://cover/2.jpg', episode_count: 126, season_label: '第2季', upcoming: false, online_at: 1787933280000 },
     { series_id: '9', title: '逆江湖！第一季', cover: 'https://cover/9.jpg', episode_count: 133, season_label: '同IP', upcoming: false },
     { series_id: '8', title: '逆江湖之苍生第一季', cover: 'https://cover/8.jpg', episode_count: 100, season_label: '同IP', upcoming: false },
     { series_id: '3', title: '逆江湖之苍生为局第三季', cover: 'https://cover/3.jpg', episode_count: 110, season_label: '第3季', upcoming: false },
@@ -1206,7 +1206,7 @@ test('fetchRelatedSeasons prefers official related works and shares the same dat
   ];
   const state = client(async (url) => {
     requests.push(url);
-    if (url.endsWith('/related')) return response({ success: true, items: relatedItems, notice: '' });
+    if (url.endsWith('/related')) return response({ success: true, items: relatedItems, notice: '', self_online_at: 1700000000000 });
     if (url.startsWith('/api/series/')) {
       return response({ series_id: '1', series_title: '逆江湖之苍生为局', episodes: [{ vid: '1_1', vid_index: 1 }] });
     }
@@ -1226,6 +1226,10 @@ test('fetchRelatedSeasons prefers official related works and shares the same dat
   assert.equal(state.relatedSeasons.value[1].series_title, '逆江湖之苍生为局第二季');
   assert.equal(state.relatedSeasons.value[1].cover, 'https://cover/2.jpg');
   assert.equal(state.relatedSeasons.value[1].total, 126);
+  assert.equal(state.relatedSeasons.value[1].online_at, 1787933280000);
+  assert.equal(state.relatedSeasons.value[0].online_at, 1700000000000, '当前播放季应带上自身上线时间');
+  assert.match(state.formatOnlineDate(1787933280000), /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(state.formatOnlineDate(0), '');
   assert.equal(state.relatedSeasons.value.find(s => s.series_id === '4').upcoming, true);
   // 有官方相关作品数据时不再走搜索，避免搜索误匹配的其它剧混入系列全季
   assert.ok(!requests.some(u => u.startsWith('/api/search')));

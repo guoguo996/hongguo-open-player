@@ -647,6 +647,21 @@ test('相关作品：show_type 547 cell 解析，1007 标记待上线，域名�
   const dir = tmpDir();
   let attempts = 0;
   const service = loggedInService(dir, {
+    '/reading/bookapi/multi-detail/v1/': (url) => {
+      const bookIds = url.searchParams.get('book_id') || '';
+      assert.ok(bookIds.includes('555666777'), 'multi-detail 应包含当前剧自身');
+      assert.ok(bookIds.includes('7412345678901234567'));
+      return ok({
+        code: 0,
+        data: {
+          book_data: [
+            { book_id: '555666777', book_name: '当前剧', episode_cnt: 100, create_time: '2026-01-01T00:00:00+08:00' },
+            { book_id: '7412345678901234567', book_name: '测试短剧 第二季', episode_cnt: 0, first_online_time: JSON.stringify({ '8662': 1787933280, '13': 1787000000 }) },
+            { book_id: '111222333', book_name: '测试短剧 第一季', episode_cnt: 80, first_visible_time: JSON.stringify({ '13': 1796400482 }) },
+          ],
+        },
+      });
+    },
     '/reading/bookapi/plan/v:version/': (url) => {
       attempts++;
       assert.equal(url.searchParams.get('scene'), '10');
@@ -674,7 +689,11 @@ test('相关作品：show_type 547 cell 解析，1007 标记待上线，域名�
   const upcoming = result.items.find(i => i.upcoming);
   assert.equal(upcoming.series_id, '7412345678901234567');
   assert.equal(upcoming.season_label, '第2季');
-  assert.equal(result.items.find(i => !i.upcoming).episode_count, 80);
+  assert.equal(upcoming.online_at, 1787933280000);
+  const online = result.items.find(i => !i.upcoming);
+  assert.equal(online.episode_count, 80);
+  assert.equal(online.online_at, 1796400482000);
+  assert.equal(result.self_online_at, Date.parse('2026-01-01T00:00:00+08:00'));
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

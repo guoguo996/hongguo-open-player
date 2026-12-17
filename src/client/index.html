@@ -722,6 +722,7 @@
                   <div class="season-item-meta">
                     <span v-if="season.upcoming" class="season-item-active-badge upcoming">待上线</span>
                     <span v-else-if="season.total" class="season-item-total">共 {{ season.total }} 集</span>
+                    <span v-if="!season.upcoming && season.online_at" class="season-item-total season-item-online">{{ formatOnlineDate(season.online_at) }} 上线</span>
                     <span v-if="season.social_info?.hot_text" class="season-item-hot">🔥 {{ season.social_info.hot_text }}</span>
                     <span v-if="season.social_info?.rating" class="season-item-rating">⭐ {{ season.social_info.rating }}</span>
                   </div>

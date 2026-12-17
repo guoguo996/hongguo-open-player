@@ -1268,7 +1268,7 @@ const app = createApp({
     // 避免搜索匹配结果与官方列表不一致。
     async function fetchRelatedWorksData(seriesId, options = {}) {
       const id = String(seriesId || '');
-      if (!id) return { success: false, items: [], notice: '剧集编号无效' };
+      if (!id) return { success: false, items: [], notice: '剧集编号无效', self_online_at: 0 };
       if (options.force !== true && relatedWorksCache.has(id)) {
         return relatedWorksCache.get(id);
       }
@@ -1276,12 +1276,17 @@ const app = createApp({
       try {
         const data = await fetch(`/api/series/${encodeURIComponent(id)}/related`).then(r => r.json());
         if (data?.success) {
-          result = { success: true, items: Array.isArray(data.items) ? data.items : [], notice: data.notice || '' };
+          result = {
+            success: true,
+            items: Array.isArray(data.items) ? data.items : [],
+            notice: data.notice || '',
+            self_online_at: Number(data.self_online_at) || 0,
+          };
         } else {
-          result = { success: false, items: [], notice: data?.notice || '相关作品加载失败' };
+          result = { success: false, items: [], notice: data?.notice || '相关作品加载失败', self_online_at: 0 };
         }
       } catch (_) {
-        result = { success: false, items: [], notice: '相关作品网络异常' };
+        result = { success: false, items: [], notice: '相关作品网络异常', self_online_at: 0 };
       }
       if (result.success) relatedWorksCache.set(id, result);
       return result;
@@ -1295,7 +1300,7 @@ const app = createApp({
         const cached = relatedWorksCache.get(String(seriesId));
         relatedWorks.value = cached.items.slice();
         relatedWorksNotice.value = cached.notice || '';
-        syncSeasonsFromRelatedWorks(cached.items);
+        syncSeasonsFromRelatedWorks(cached.items, cached.self_online_at);
         return;
       }
       relatedWorksLoading.value = true;
@@ -1304,7 +1309,7 @@ const app = createApp({
         const data = await fetchRelatedWorksData(seriesId, { force });
         relatedWorks.value = data.items || [];
         relatedWorksNotice.value = data.notice || '';
-        if (data.success) syncSeasonsFromRelatedWorks(data.items || []);
+        if (data.success) syncSeasonsFromRelatedWorks(data.items || [], data.self_online_at);
       } finally {
         relatedWorksLoading.value = false;
       }
@@ -1371,6 +1376,15 @@ const app = createApp({
       if (!item.duration_ms || !item.position_ms) return '';
       const pct = Math.min(100, Math.round(item.position_ms / item.duration_ms * 100));
       return `看到 ${pct}%`;
+    }
+
+    function formatOnlineDate(ms) {
+      const num = Number(ms);
+      if (!Number.isFinite(num) || num <= 0) return '';
+      const d = new Date(num);
+      if (Number.isNaN(d.getTime())) return '';
+      const pad = n => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
     }
 
     function openAboutModal() {
@@ -2228,7 +2242,7 @@ const app = createApp({
       return parseTrailingDigitSeason(rawTitle) || parsed;
     }
 
-    function makeCurrentSeasonItem(series) {
+    function makeCurrentSeasonItem(series, onlineAt = 0) {
       const { seasonNum, seasonLabel, isExplicit } = parseSeasonInfoLoose(series.series_title);
       return {
         series_id: series.series_id,
@@ -2241,7 +2255,8 @@ const app = createApp({
         seasonLabel,
         isExplicit,
         // 当前剧是正传季（季号来自剧名），参与季号插入排序
-        hasApiSeason: true
+        hasApiSeason: true,
+        online_at: Number(onlineAt) || 0
       };
     }
 
@@ -2276,6 +2291,7 @@ const app = createApp({
         hasApiSeason: labelNum !== null,
         upcoming: Boolean(work.upcoming),
         disable_play: Boolean(work.disable_play),
+        online_at: Number(work.online_at) || 0,
       };
     }
 
@@ -2339,12 +2355,12 @@ const app = createApp({
     // 相关作品刷新后同步更新「系列全季」，保证两处展示的数据始终一致。
     // 合并已有季列表：不同季作为入口时相关作品接口返回的条目集合可能略有差异，
     // 保留已发现的其它季，避免切到某一季后系列全季突然变少。
-    function syncSeasonsFromRelatedWorks(items) {
+    function syncSeasonsFromRelatedWorks(items, selfOnlineAt = 0) {
       const series = activeSeries.value;
       if (!series?.series_title || !Array.isArray(items) || items.length === 0) return;
       const { baseTitle } = parseSeasonInfoLoose(series.series_title);
       const existing = seasonsCache.get(baseTitle) || relatedSeasons.value || [];
-      const result = buildSeasonsFromRelated(makeCurrentSeasonItem(series), items, existing);
+      const result = buildSeasonsFromRelated(makeCurrentSeasonItem(series, selfOnlineAt), items, existing);
       seasonsCache.set(baseTitle, result);
       relatedSeasons.value = result;
     }
@@ -2372,6 +2388,7 @@ const app = createApp({
         const related = await fetchRelatedWorksData(series.series_id);
         if (requestId !== currentSeasonsRequest) return;
         if (related.success && related.items.length > 0) {
+          currentItem.online_at = Number(related.self_online_at) || 0;
           const result = buildSeasonsFromRelated(currentItem, related.items);
           relatedWorks.value = related.items.slice();
           relatedWorksNotice.value = related.notice || '';
@@ -3886,7 +3903,7 @@ const app = createApp({
       formatCount, openComments, closeComments, loadMoreComments,
       commentLikeBusyId, toggleCommentLike, toggleCommentReplies, loadMoreCommentReplies,
       toggleLike, toggleCollect,
-      formatRecordTime, recordProgressText
+      formatRecordTime, formatOnlineDate, recordProgressText
     };
   }
 });
