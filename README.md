@@ -121,7 +121,7 @@ cd hongguo-open-player
 npm install
 
 # 3. 启动桌面客户端（Electron 原生窗口）
-npm run app
+npm run dev
 ```
 
 ### 浏览器 / 后台服务模式
