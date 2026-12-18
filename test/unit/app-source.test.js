@@ -211,11 +211,11 @@ test('fetchAppPlayUrl trips the empty-response breaker after 3 distinct hosts an
     const play = await appSource.fetchAppPlayUrl('20002');
     assert.equal(play.url, 'https://qznovelvod.com/video_20002.mp4');
     assert.equal(urls.length, 4);
-    // 单集通道（0.16.30 画像）前 3 条线路；熔断后直接落到短剧通道。
-    assert.ok(urls[0].includes('reading.snssdk.com/novel/player/video_model/v1/'));
-    assert.ok(urls[1].includes('api5-normal-sinfonlineb.fqnovel.com/novel/player/video_model/v1/'));
-    assert.ok(urls[2].includes('api5-normal-hl.fqnovel.com/novel/player/video_model/v1/'));
-    // lf 单集与 5 条旧批量通道被提前熔断跳过。
+    // video_tab 主通道（7.4.3.32 画像）前 3 条线路；熔断后直接落到短剧通道。
+    assert.ok(urls[0].includes('api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/'));
+    assert.ok(urls[1].includes('api5-normal-hl.fqnovel.com/reading/bookapi/video_tab/'));
+    assert.ok(urls[2].includes('api5-normal-lf.fqnovel.com/reading/bookapi/video_tab/'));
+    // 单集与旧批量通道被提前熔断跳过。
     assert.ok(urls[3].includes('api3-normal-sinfonlinea.fqnovel.com/novel/player/video_model/v1/'));
     assert.ok(urls[3].includes('device_id=999'), 'Fallback request should use the same active device');
   } finally {
@@ -348,7 +348,7 @@ test('fetchAppPlayUrl falls back from HEVC to H.264, ByteVC2, or HEVC transcode 
 
 
 
-test('fetchAppPlayUrl remembers working cluster per device and falls back across shortplay hosts', async () => {
+test('fetchAppPlayUrl remembers working video_tab cluster per device', async () => {
   const originalRequest = appSource.requestJson;
   appSource.clearEntryCache();
   const urls = [];
@@ -359,8 +359,8 @@ test('fetchAppPlayUrl remembers working cluster per device and falls back across
       return { code: 0, device_id_str: '999', install_id_str: '888' };
     }
     urls.push(url);
-    if (url.includes('api5-normal-hl.fqnovel.com/novel/player/video_model/v1/')) {
-      return { code: 0, data: { [currentVid]: mockEntry(currentVid) } };
+    if (url.includes('api5-normal-hl.fqnovel.com/reading/bookapi/video_tab/')) {
+      return { code: 0, data: { video_model_data: { [currentVid]: { video_model: mockEntry(currentVid).video_model } } } };
     }
     throw Object.assign(new Error('App upstream returned empty response'), { code: 'EMPTY_RESPONSE' });
   };
@@ -368,9 +368,9 @@ test('fetchAppPlayUrl remembers working cluster per device and falls back across
   try {
     const first = await appSource.fetchAppPlayUrl('40003');
     assert.equal(first.url, 'https://qznovelvod.com/video_40003.mp4');
-    // 单集通道前 2 条线路空响应（未达 3 主机熔断阈值），第 3 条（api5-normal-hl）成功。
-    assert.equal(urls.length, 3);
-    assert.ok(urls[2].includes('api5-normal-hl.fqnovel.com/novel/player/video_model/v1/'));
+    // video_tab 前 1 条线路空响应（未达 3 主机熔断阈值），第 2 条（api5-normal-hl）成功。
+    assert.equal(urls.length, 2);
+    assert.ok(urls[1].includes('api5-normal-hl.fqnovel.com/reading/bookapi/video_tab/'));
 
     // Next episode for same device should prioritize the sticky working cluster first
     urls.length = 0;
@@ -378,7 +378,7 @@ test('fetchAppPlayUrl remembers working cluster per device and falls back across
     const second = await appSource.fetchAppPlayUrl('40004');
     assert.equal(second.url, 'https://qznovelvod.com/video_40004.mp4');
     assert.equal(urls.length, 1);
-    assert.ok(urls[0].includes('api5-normal-hl.fqnovel.com/novel/player/video_model/v1/'));
+    assert.ok(urls[0].includes('api5-normal-hl.fqnovel.com/reading/bookapi/video_tab/'));
   } finally {
     appSource.requestJson = originalRequest;
     appSource.clearEntryCache();
@@ -484,7 +484,7 @@ test('fetchAppPlayUrl retries once after brief sync delay when a freshly registe
   }
 });
 
-test('video_tab GET fallback signs with same v5 signer and normalizes the response', async () => {
+test('video_tab GET primary channel signs with player signature and normalizes the response', async () => {
   const { getPlaybackDevice } = require('../../src/server/native/playback-device');
   const originalRequest = appSource.requestJson;
   appSource.clearEntryCache();
@@ -494,18 +494,20 @@ test('video_tab GET fallback signs with same v5 signer and normalizes the respon
     if (url.includes('/reading/bookapi/video_tab/')) {
       tabUrl = url;
       assert.equal(options.method, 'GET');
-      assert.ok(url.includes('version_code=73932'), 'tab query overrides carrier to 7.3.9.32');
+      assert.ok(url.includes('version_code=74332'), 'tab query uses the 7.4.3.32 player profile');
       assert.ok(url.includes('video_id=40009'));
       assert.ok(url.includes('need_all_video_definition=1'));
-      assert.ok(!options.headers['Content-Encoding'], 'GET fallback carries no gzip body header');
-      assert.ok(options.headers['x-khronos'] && options.headers['x-medusa'], 'GET fallback still carries v5 signature');
+      assert.ok(!options.headers['Content-Encoding'], 'GET channel carries no gzip body header');
+      assert.ok(options.headers['x-argus'] && options.headers['x-ladon'] && options.headers['x-khronos'],
+        'GET channel carries player signature');
+      assert.equal(options.headers['sdk-version'], '2');
       return { code: 0, data: { video_model_data: { 40009: { video_model: mockEntry('40009').video_model } } } };
     }
     throw Object.assign(new Error('App 接口返回空响应，可能是签名或设备鉴权问题'), { code: 'EMPTY_RESPONSE' });
   };
   try {
     const result = await appSource.fetchAppPlayUrl('40009');
-    assert.ok(result.variants.length >= 1, 'video_tab fallback returns playable model');
+    assert.ok(result.variants.length >= 1, 'video_tab channel returns playable model');
     assert.ok(tabUrl.includes('/reading/bookapi/video_tab/multi_video_model/v1/'));
   } finally {
     appSource.requestJson = originalRequest;

@@ -13,6 +13,7 @@ const { deviceKey } = require('./device-session');
 const sm3 = require('./sm3');
 const { PlayerSigner } = require('./argus');
 const { signPlaybackV5 } = require('./v5-sign');
+const { signPlayer } = require('./playback-signature');
 const { normalizeDownloadQuality, meetsDownloadQuality } = require('./download-quality');
 const { isValidVid } = require('./vid-format');
 const localId = () => String(1000000000000000n + BigInt('0x' + crypto.randomBytes(6).toString('hex')));
@@ -43,13 +44,19 @@ const SHORTPLAY_APIS = [
     'https://api5-normal-lq.fqnovel.com/novel/player/video_model/v1/',
     'https://reading.snssdk.com/novel/player/video_model/v1/',
 ];
-// video_tab GET 降级通道：主 POST player 接口间歇性空响应时，用同一设备身份重查
-// 当前分集（hongguoTV 0.16.10 / hongguo-open-player v1.12.4，2026-11-19 实测验证）。
+// video_tab GET 主取址通道：每次只请求当前分集。2026-12-18 起 POST video_model
+// 全链路返回 200/0 字节（上游风控），video_tab GET + player 签名（x-argus/x-ladon）
+// 仍可用；玩家版本画像 7.4.3.32（74332），与上游 hongguo-drama 9.x 一致。
 const TAB_APIS = [
     'https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/',
     'https://api5-normal-hl.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/',
     'https://api5-normal-lf.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/',
 ];
+const TAB_QUERY = {
+    aid: '8662', app_name: 'novelread', version_code: '74332', version_name: '7.4.3.32',
+    channel: 'vivo_8662_64', device_platform: 'android', device_type: 'PGT-AN10',
+    os_version: '12', update_version_code: '74332',
+};
 const SEARCH_API = 'https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v';
 const VIDEO_UA = 'com.phoenix.read/71332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)';
 const PLAYBACK_UA = 'com.phoenix.read/74332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)';
@@ -233,27 +240,28 @@ function singleVideoRequest(vid, identity, apiBase = VIDEO_MODEL_APIS[0]) {
     };
 }
 
-// GET video_tab 降级：同一注册设备身份 + 同一 v5 签名器（body=null，签名器的
-// ticket 搜索对空 body 同样有效），query 版本覆写为 7.3.9.32（GET 通道校验该
-// 载体），并带 GetVideoModelRequest 的每集参数。
+// GET video_tab 主通道：7.4.3.32 画像 + player 签名（x-argus/x-ladon/x-khronos）。
+// 同一注册设备身份；body 为空，因此不带 x-ss-stub / Content-Encoding。
 function tabRequest(vid, identity, apiBase = TAB_APIS[0]) {
     const { device_id, iid, cdid } = identity || {};
-    const values = {
-        ...V5_PLAYBACK_QUERY,
-        version_code: '73932', version_name: '7.3.9.32',
-        manifest_version_code: '73932', update_version_code: '73932', pv_player: '73932',
-        iid: iid || '', cdid: cdid || '', device_id: device_id || '',
+    const ticket = Date.now();
+    const ts = Math.floor(ticket / 1000);
+    const query = pythonUrlEncode({
+        ...TAB_QUERY,
+        iid, cdid, device_id,
         video_id: String(vid), video_id_type: '0', device_level: '1',
         need_all_video_definition: '1', need_mp4_align: '0', use_os_player: '0',
-        video_platform: '1024', source: '0', from_video_id: '',
-    };
-    const { url, headers: signedHeaders } = signPlaybackV5(apiBase, values, null);
+        video_platform: '1024', source: '0', from_video_id: '', ts, _rticket: ticket,
+    });
     return {
-        url,
+        url: `${apiBase}?${query}`,
         headers: {
-            'User-Agent': V5_PLAYBACK_UA,
-            Accept: 'application/json; charset=utf-8',
-            ...signedHeaders,
+            'User-Agent': VIDEO_UA,
+            Accept: 'application/json; charset=utf-8,application/x-protobuf',
+            'Content-Type': 'application/json; charset=UTF-8',
+            'sdk-version': '2', 'x-xs-from-web': '0',
+            'passport-sdk-version': '5051452', 'x-ss-dp': TAB_QUERY.aid,
+            ...signPlayer({ query, ts }),
         },
     };
 }
@@ -822,10 +830,10 @@ function buildPlaybackSteps(devKey) {
         return [...orderedMulti.map(apiBase => ({ kind: 'multi', apiBase })), ...singleSteps, ...SHORTPLAY_APIS.map(apiBase => ({ kind: 'shortplay', apiBase })), ...tabSteps];
     }
     return [
+        ...tabSteps,
         ...singleSteps,
         ...orderedMulti.map(apiBase => ({ kind: 'multi', apiBase })),
         ...SHORTPLAY_APIS.map(apiBase => ({ kind: 'shortplay', apiBase })),
-        ...tabSteps,
     ];
 }
 

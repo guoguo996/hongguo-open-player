@@ -217,8 +217,110 @@ function createOpenhongguoSource({ getClient = defaultGetClient } = {}) {
 
 const defaultSource = createOpenhongguoSource();
 
+// ===== 分集列表通道 =====
+// 官网只回预览、App 详情空响应时（2026-12-18 起 multi_video_detail/v1 对匿名设备
+// 返回 200/0 字节、album_detail/v1 拒绝 101001），openhongguo 的 getSeries +
+// listEpisodes 仍能取回完整目录（实测 1000 集），因此作为取集的兜底来源。
+function extractSeriesTags(series) {
+    const tags = [];
+    const seen = new Set();
+    const pushTag = value => {
+        const clean = str(value);
+        if (!clean || seen.has(clean)) return;
+        seen.add(clean);
+        tags.push(clean);
+    };
+    if (typeof series?.category === 'string') {
+        for (const part of series.category.split(/[,，、]/)) pushTag(part);
+    }
+    if (Array.isArray(series?.rows)) {
+        for (const row of series.rows) {
+            if (row && [3, 9, 40].includes(Number(row.kind)) && typeof row.text === 'string') {
+                for (const part of row.text.split(/[,，、]/)) pushTag(part);
+            }
+        }
+    }
+    return tags;
+}
+
+async function loadSeriesDetails(client, sid) {
+    if (typeof client.getSeries !== 'function' || typeof client.listEpisodes !== 'function') {
+        // 旧版 SDK 退回批量接口
+        const details = await client.getSeriesBatch([sid]);
+        const detail = Array.isArray(details) ? details[0] : null;
+        return { series: detail?.series, rows: Array.isArray(detail?.episodes) ? detail.episodes : [] };
+    }
+    const series = await client.getSeries(sid);
+    if (String(series?.id || '') !== sid) {
+        throw Object.assign(new Error('openhongguo 未返回该剧详情'), { code: 'INVALID_RESPONSE' });
+    }
+    // 按 cursor 翻页取完全部分集（每页 100）
+    const rows = [];
+    let cursor = '';
+    for (;;) {
+        const page = await client.listEpisodes(sid, cursor ? { pageSize: 100, cursor } : { pageSize: 100 });
+        if (Array.isArray(page?.items)) rows.push(...page.items);
+        if (!page?.has_more || !page?.cursor || page.cursor === cursor) break;
+        cursor = page.cursor;
+        if (rows.length > 5000) break; // 防止异常分页死循环
+    }
+    return { series, rows };
+}
+
+async function fetchOpenhongguoEpisodeList(seriesId) {
+    const sid = str(seriesId);
+    if (!/^\d{1,30}$/.test(sid)) {
+        throw Object.assign(new Error('红果剧集编号无效'), { code: 'INVALID_OPTIONS' });
+    }
+    const t0 = Date.now();
+    logger.info('Openhongguo', `获取分集列表: seriesId=${sid}`);
+    const client = await defaultGetClient();
+    let details;
+    try {
+        details = await loadSeriesDetails(client, sid);
+    } catch (error) {
+        // 分集列表同样消耗匿名设备额度：设备被拒或匿名空响应时换一台设备重试一次
+        const deviceIssue = error?.code === 'DEVICE_REJECTED' || error?.code === 'ANONYMOUS_LIMITED';
+        if (!deviceIssue || typeof client.resetDevice !== 'function') throw error;
+        logger.warn('Openhongguo', `分集列表遇 ${error.code}，重置匿名设备后重试: seriesId=${sid}`);
+        await client.resetDevice();
+        details = await loadSeriesDetails(client, sid);
+    }
+    const { series, rows } = details;
+    if (String(series?.id || '') !== sid || !Array.isArray(rows) || !rows.length) {
+        throw Object.assign(new Error('openhongguo 未返回完整分集'), { code: 'INVALID_RESPONSE' });
+    }
+    const seriesTitle = str(series.title) || '未命名短剧';
+    const seriesCover = str(series.cover_url);
+    const episodes = rows.map((item, index) => ({
+        vid: str(item?.id),
+        vid_index: Number(item?.number) > 0 ? Number(item.number) : index + 1,
+        title: str(item?.title),
+        series_id: sid,
+        series_title: seriesTitle,
+        cover: str(item?.cover_url) || seriesCover,
+    })).filter(ep => isValidVid(ep.vid));
+    if (!episodes.length) {
+        throw Object.assign(new Error('openhongguo 分集列表为空'), { code: 'INVALID_RESPONSE' });
+    }
+    episodes.sort((a, b) => a.vid_index - b.vid_index);
+    logger.info('Openhongguo', `分集列表获取成功: seriesId=${sid}, 共 ${episodes.length} 集, 耗时=${Date.now() - t0}ms`);
+    return {
+        series_id: sid,
+        series_title: seriesTitle,
+        cover: seriesCover || (episodes[0] && episodes[0].cover) || '',
+        total: episodes.length,
+        episodes,
+        intro: str(series.description),
+        tags: extractSeriesTags(series),
+        episode_label: str(series.right_text),
+        source: 'openhongguo',
+    };
+}
+
 module.exports = {
     fetchOpenhongguoPlayUrl: (vid, options) => defaultSource.fetchPlayUrl(vid, options),
+    fetchOpenhongguoEpisodeList,
     createOpenhongguoSource,
     profilePath,
     selectStreams,

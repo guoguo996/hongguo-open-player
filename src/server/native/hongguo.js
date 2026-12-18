@@ -548,12 +548,27 @@ async function fetchEpisodeListFresh(seriesId, { deadline = 0 } = {}) {
   } catch (error) {
     appError = error;
   }
-  return fetchEpisodeListWithFallback(seriesId, { deadline, webError, appError, expectedCount, partial, socialInfo: webSocialInfo, webIntro });
+  // openhongguo 匿名通道：App 详情空响应（multi_video_detail 200/0 字节）或同样截断时，
+  // 其 getSeries/listEpisodes 仍能取回完整目录，作为 App 详情之后的兜底。
+  let openError;
+  try {
+    const openList = await require('./openhongguo-source').fetchOpenhongguoEpisodeList(seriesId);
+    if (webSocialInfo) openList.social_info = webSocialInfo;
+    if (webIntro && !openList.intro) openList.intro = webIntro;
+    if (!expectedCount || openList.total >= expectedCount) return openList;
+    openError = new Error(`openhongguo 同样仅返回 ${openList.total}/${expectedCount} 集`);
+    logger.warn('HongguoNative', `openhongguo 分集被截断: seriesId=${seriesId}, ${openError.message}`);
+    if (!partial || openList.episodes.length > partial.length) partial = openList.episodes;
+  } catch (error) {
+    openError = error;
+    logger.warn('HongguoNative', `openhongguo 分集通道失败: seriesId=${seriesId}, ${error.message}`);
+  }
+  return fetchEpisodeListWithFallback(seriesId, { deadline, webError, appError, openError, expectedCount, partial, socialInfo: webSocialInfo, webIntro });
 }
 
 // 全集兜底：合集接口（album_detail/v1）拉完整目录；失败时若有截断的部分列表则降级返回，
 // 否则向上抛出各通道的错误摘要。
-async function fetchEpisodeListWithFallback(seriesId, { deadline, webError, appError, expectedCount, partial, socialInfo = null, webIntro = '' } = {}) {
+async function fetchEpisodeListWithFallback(seriesId, { deadline, webError, appError, openError, expectedCount, partial, socialInfo = null, webIntro = '' } = {}) {
   try {
     const album = await require('./hongguo-creator-album').fetchCreatorAlbum(seriesId,
       { deadline: deadline || Date.now() + 15000 });
@@ -580,6 +595,7 @@ async function fetchEpisodeListWithFallback(seriesId, { deadline, webError, appE
   const parts = [];
   if (webError) parts.push(`官网数据源（${webError.message}）`);
   if (appError) parts.push(`App详情（${appError.message}）`);
+  if (openError) parts.push(`openhongguo 通道（${openError.message}）`);
   parts.push('合集兜底（不可用）');
   throw new Error(`获取分集失败：${parts.join('，')}`);
 }
