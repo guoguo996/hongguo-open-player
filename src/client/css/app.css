@@ -991,7 +991,7 @@ html.platform-mac .app-header {
 
 /* 侧边选集面板 */
 .theater-sidebar {
-  width: 380px;
+  width: 420px;
   background-color: var(--bg-surface);
   display: flex;
   flex-direction: column;
@@ -1696,6 +1696,13 @@ html.platform-mac .app-header {
   gap: 8px;
   font-size: 11px;
   color: var(--text-dim);
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.season-item-meta > span {
+  flex-shrink: 0;
 }
 
 .sidebar-intro-preview {
@@ -3273,7 +3280,7 @@ html.platform-win .app-header { padding-right: 160px; }
 }
 
 @media (max-width: 1250px) {
-  .theater-sidebar { width: 280px; }
+  .theater-sidebar { width: 320px; }
   .now-playing-info { min-width: 0; flex-direction: column; align-items: flex-start; gap: 2px; }
   .playing-title { max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }

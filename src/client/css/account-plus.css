@@ -402,7 +402,7 @@
   background: rgba(0, 0, 0, 0.35);
 }
 .comments-panel {
-  width: 380px;
+  width: 420px;
   max-width: 86vw;
   height: 100%;
   display: flex;
@@ -526,6 +526,10 @@
 .comments-slide-enter-active .comments-panel, .comments-slide-leave-active .comments-panel { transition: transform 0.22s ease; }
 .comments-slide-enter-from, .comments-slide-leave-to { opacity: 0; }
 .comments-slide-enter-from .comments-panel, .comments-slide-leave-to .comments-panel { transform: translateX(100%); }
+
+@media (max-width: 1250px) {
+  .comments-panel { width: 320px; }
+}
 
 @media (max-width: 720px) {
   .player-action-rail { right: 8px; bottom: 84px; gap: 14px; }

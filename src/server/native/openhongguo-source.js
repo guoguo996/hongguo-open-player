@@ -318,9 +318,61 @@ async function fetchOpenhongguoEpisodeList(seriesId) {
     };
 }
 
+// 互动计数通道：App 的 video_detail/multi_video_detail 对匿名设备返回空响应后，
+// 分集点赞/评论数只能从 openhongguo 的 getSeries + listEpisodes 里取
+// （Series.digg_count/follow_count、Episode.digg_count/comment_count）。
+const socialCache = new Map();
+const SOCIAL_TTL_MS = 60000;
+
+async function fetchOpenhongguoEpisodeSocial(seriesId) {
+    const sid = str(seriesId);
+    if (!/^\d{1,30}$/.test(sid)) {
+        throw Object.assign(new Error('红果剧集编号无效'), { code: 'INVALID_OPTIONS' });
+    }
+    const cached = socialCache.get(sid);
+    if (cached && cached.expires > Date.now()) return cached.data;
+    const t0 = Date.now();
+    const client = await defaultGetClient();
+    let details;
+    try {
+        details = await loadSeriesDetails(client, sid);
+    } catch (error) {
+        const deviceIssue = error?.code === 'DEVICE_REJECTED' || error?.code === 'ANONYMOUS_LIMITED';
+        if (!deviceIssue || typeof client.resetDevice !== 'function') throw error;
+        logger.warn('Openhongguo', `互动计数遇 ${error.code}，重置匿名设备后重试: seriesId=${sid}`);
+        await client.resetDevice();
+        details = await loadSeriesDetails(client, sid);
+    }
+    const { series, rows } = details;
+    if (String(series?.id || '') !== sid) {
+        throw Object.assign(new Error('openhongguo 未返回该剧详情'), { code: 'INVALID_RESPONSE' });
+    }
+    const episodes = new Map();
+    for (const item of Array.isArray(rows) ? rows : []) {
+        const vid = str(item?.id);
+        if (!vid) continue;
+        episodes.set(vid, {
+            like_count: Number(item.digg_count) || 0,
+            comment_count: Number(item.comment_count) || 0,
+            liked: false,
+        });
+    }
+    const data = {
+        series_like_count: Number(series.digg_count) || 0,
+        series_collect_count: Number(series.follow_count) || 0,
+        collected: false,
+        liked: false,
+        episodes,
+    };
+    socialCache.set(sid, { data, expires: Date.now() + SOCIAL_TTL_MS });
+    logger.info('Openhongguo', `互动计数获取成功: seriesId=${sid}, 分集=${episodes.size}, 收藏=${data.series_collect_count}, 耗时=${Date.now() - t0}ms`);
+    return data;
+}
+
 module.exports = {
     fetchOpenhongguoPlayUrl: (vid, options) => defaultSource.fetchPlayUrl(vid, options),
     fetchOpenhongguoEpisodeList,
+    fetchOpenhongguoEpisodeSocial,
     createOpenhongguoSource,
     profilePath,
     selectStreams,

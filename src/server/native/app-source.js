@@ -1200,7 +1200,16 @@ async function fetchSeriesEpisodeSocial(seriesId, callerSignal) {
     // multi_video_detail/preload 空响应、video_detail/v1 拒绝（110001）后，
     // 互动统计随 multi_video_detail/v1 详情响应下发：整剧 followed_cnt/has_digg/followed
     // 与每集 digged_count/comment_count/user_digg 在同一份 video_data 里。
-    const videoData = await fetchMultiVideoDetail(sid, deadline, signal);
+    let videoData;
+    try {
+        videoData = await fetchMultiVideoDetail(sid, deadline, signal);
+    } catch (error) {
+        // 2026-12-18 起该接口对匿名设备返回 200/0 字节：改用 openhongguo 匿名 SDK
+        // 的分集计数（每集 digg_count/comment_count + 整剧 follow_count），保证点赞不显示 0。
+        const fallback = await require('./openhongguo-source').fetchOpenhongguoEpisodeSocial(sid);
+        socialCache.set(sid, { expires: Date.now() + SOCIAL_CACHE_TTL_MS, data: fallback });
+        return fallback;
+    }
 
     const episodes = new Map();
     for (const item of Array.isArray(videoData.video_list) ? videoData.video_list : []) {

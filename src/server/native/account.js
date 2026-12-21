@@ -53,6 +53,15 @@ function toMs(value) {
   return num < 1e12 ? Math.round(num * 1000) : Math.round(num);
 }
 
+/** 相关作品只有播放量，按红果口径折算成「xx万热度」文案（与详情页 hot_text 同格式）。 */
+function hotText(count) {
+  const num = Number(count) || 0;
+  const trim = value => value.toFixed(1).replace(/\.0$/, '');
+  if (num >= 1e8) return `${trim(num / 1e8)}亿热度`;
+  if (num >= 1e4) return `${trim(num / 1e4)}万热度`;
+  return num > 0 ? `${num}热度` : '';
+}
+
 // multi-detail 的 first_online_time / first_visible_time 是按端 ID 映射的 JSON 字符串
 //（如 {"8662":1787933280,"13":1787933280}）。优先红果端 8662，其次 13，再回退任意有效值。
 function pickEpochFromMap(raw) {
@@ -773,6 +782,10 @@ function createAccountService(options = {}) {
             if (!rowId || seen.has(rowId) || rowId === id) continue;
             seen.add(rowId);
             const contentType = Number(row.content_type);
+            // 相关作品行自带评分（score）与播放量（play_cnt）：按红果口径折算成
+            // 「xx万热度」文案，让系列全季里其它季也有热度与评分，而不只是当前季。
+            const playCount = Number(row.play_cnt) || 0;
+            const score = Number(row.score);
             items.push({
               series_id: rowId,
               title: str(row.series_title || row.video_detail?.series_title || row.title || row.book_name),
@@ -784,6 +797,10 @@ function createAccountService(options = {}) {
               season_label: str(row.tag_info?.text) || (row.season_index ? `第${row.season_index}季` : ''),
               disable_play: Boolean(row.disable_play),
               online_at: 0,
+              social_info: {
+                rating: Number.isFinite(score) && score > 0 ? score : null,
+                hot_text: hotText(playCount),
+              },
             });
           }
         }
