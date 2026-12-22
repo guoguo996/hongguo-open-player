@@ -8,7 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { gunzipSync } = require('node:zlib');
 const {
-  createAccountService, CookieJar, parseApiJson, toMs, safeMessage, isWebHost, normalizeCover,
+  createAccountService, CookieJar, parseApiJson, toMs, safeMessage, isWebHost, normalizeCover, webSocialInfoOf,
 } = require('../../src/server/native/account');
 const { signedAccountRequest, signedMetadataRequest } = require('../../src/server/native/app-source');
 
@@ -695,6 +695,60 @@ test('相关作品：show_type 547 cell 解析，1007 标记待上线，域名�
   assert.equal(online.online_at, 1796400482000);
   assert.equal(result.self_online_at, Date.parse('2026-01-01T00:00:00+08:00'));
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('相关作品热度与评分统一取自官网详情页，官网缺失则留空', async () => {
+  const dir = tmpDir();
+  const detailHtml = (seriesId, social) => `<script>window._ROUTER_DATA = ${JSON.stringify({
+    loaderData: { detail_page: { isSuccess: true, seriesDetail: { series_id: seriesId }, seriesSocialInfo: social } },
+  })}</script>`;
+  const service = loggedInService(dir, {
+    '/reading/bookapi/multi-detail/v1/': () => ok({ code: 0, data: { book_data: [] } }),
+    '/reading/bookapi/plan/v:version/': () => ok({
+      code: 0,
+      data: [{
+        show_type: 547,
+        video_data: [
+          { series_id: '111222333', title: '测试短剧 第一季', content_type: 1004, episode_cnt: 80, score: '7.7', play_cnt: 15914468 },
+          { series_id: '444555666', title: '测试短剧 第二季', content_type: 1004, episode_cnt: 60, score: '7.9', play_cnt: 864000 },
+        ],
+      }],
+    }),
+  }, {
+    webTransport: webRouter({
+      '/detail': (url) => {
+        const id = url.searchParams.get('series_id');
+        if (id === '111222333') {
+          return { status: 200, headers: {}, data: detailHtml(id, { rating: '8.1', rating_count: 1234, hot_score_data: { text: '5400万热度' } }) };
+        }
+        if (id === '444555666') return { status: 200, headers: {}, data: detailHtml(id, { rating: '', hot_score_data: { text: '' } }) };
+        throw new Error(`未预期的 series_id: ${id}`);
+      },
+    }),
+  });
+  const result = await service.related('555666777');
+  assert.equal(result.success, true);
+  assert.equal(result.items.length, 2);
+  // 官网口径：评分与热度文案来自 seriesSocialInfo，不再是 plan 行的 score/play_cnt
+  const first = result.items.find(item => item.series_id === '111222333');
+  assert.equal(first.social_info.rating, 8.1);
+  assert.equal(first.social_info.hot_text, '5400万热度');
+  assert.equal(first.social_info.rating_count, '1234');
+  // 官网没有社交信息的季留空，不回落 App 侧数据（两种口径混用正是数值跳变的根源）
+  const second = result.items.find(item => item.series_id === '444555666');
+  assert.equal(second.social_info, null);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('webSocialInfoOf：series_id 不匹配或页面无数据时返回 null', () => {
+  const html = `<script>window._ROUTER_DATA = ${JSON.stringify({
+    loaderData: { detail_page: { isSuccess: true, seriesDetail: { series_id: '111' }, seriesSocialInfo: { rating: '9.1', hot_score_data: { text: '1.1万热度' } } } },
+  })}</script>`;
+  assert.equal(webSocialInfoOf(html, '222'), null);
+  assert.equal(webSocialInfoOf('not a router page', '111'), null);
+  const info = webSocialInfoOf(html, '111');
+  assert.equal(info.rating, 9.1);
+  assert.equal(info.hot_text, '1.1万热度');
 });
 
 test('账号资料：biz_user_id 为空判定匿名降级', async () => {

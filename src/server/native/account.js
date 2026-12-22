@@ -19,6 +19,7 @@ const axios = require('axios');
 const logger = require('../services/logger');
 const { signedAccountRequest, signedMetadataRequest } = require('./app-source');
 const { getPlaybackDevice } = require('./playback-device');
+const { readRouterData } = require('./catalog');
 
 const WEB_BASE = 'https://hongguoduanju.com';
 const WEB_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36';
@@ -53,13 +54,32 @@ function toMs(value) {
   return num < 1e12 ? Math.round(num * 1000) : Math.round(num);
 }
 
-/** 相关作品只有播放量，按红果口径折算成「xx万热度」文案（与详情页 hot_text 同格式）。 */
-function hotText(count) {
-  const num = Number(count) || 0;
-  const trim = value => value.toFixed(1).replace(/\.0$/, '');
-  if (num >= 1e8) return `${trim(num / 1e8)}亿热度`;
-  if (num >= 1e4) return `${trim(num / 1e4)}万热度`;
-  return num > 0 ? `${num}热度` : '';
+// 系列全季各季的热度与评分统一取自官网详情页 SSR 的 seriesSocialInfo，
+// 与「播放中」当前季同源；并发与缓存上限防止一次打开侧栏打满 N 个页面请求。
+const WEB_SOCIAL_TIMEOUT_MS = 8000;
+const WEB_SOCIAL_MAX_BYTES = 8 * 1024 * 1024;
+const WEB_SOCIAL_TTL_MS = 5 * 60 * 1000;
+const WEB_SOCIAL_CONCURRENCY = 4;
+
+/**
+ * 官网详情页 HTML → 整剧社交信息（评分 + 热度文案）。
+ * 必须命中请求的 series_id，避免把推荐位数据当成该剧数据。
+ */
+function webSocialInfoOf(html, seriesId) {
+  let router;
+  try { router = readRouterData(html); } catch (_) { return null; }
+  const data = Object.values(router?.loaderData || {}).find(value => value?.seriesDetail
+    && value.isSuccess !== false
+    && String(value.seriesDetail.series_id) === String(seriesId));
+  const social = data?.seriesSocialInfo;
+  if (!social || typeof social !== 'object') return null;
+  const rating = Number(social.rating);
+  const info = {
+    rating: Number.isFinite(rating) && rating > 0 ? rating : null,
+    rating_count: social.rating_count ? String(social.rating_count) : '',
+    hot_text: str(social.hot_score_data?.text),
+  };
+  return info.rating || info.hot_text ? info : null;
 }
 
 // multi-detail 的 first_online_time / first_visible_time 是按端 ID 映射的 JSON 字符串
@@ -305,6 +325,49 @@ function createAccountService(options = {}) {
       throw Object.assign(new Error('官网接口返回了非 JSON 内容'), { code: 'INVALID_RESPONSE' });
     }
     return payload;
+  }
+
+  // ── 官网详情页整剧热度/评分（系列全季各季统一口径） ──
+  const webSocialCache = new Map(); // seriesId -> { expires, value }
+  async function webSocialInfo(seriesId) {
+    const id = digits(seriesId);
+    if (!/^\d{6,30}$/.test(id)) return null;
+    const cached = webSocialCache.get(id);
+    if (cached && cached.expires > now()) return cached.value;
+    try {
+      const response = await webTransport({
+        url: `${WEB_BASE}/detail?series_id=${encodeURIComponent(id)}`,
+        method: 'GET',
+        headers: { 'User-Agent': WEB_UA, Accept: 'text/html,application/xhtml+xml', Referer: `${WEB_BASE}/` },
+        timeout: WEB_SOCIAL_TIMEOUT_MS, signal: AbortSignal.timeout(WEB_SOCIAL_TIMEOUT_MS),
+        maxRedirects: 0, responseType: 'text', transformResponse: [data => data],
+        validateStatus: () => true, maxContentLength: WEB_SOCIAL_MAX_BYTES,
+      });
+      if (response.status !== 200) return null;
+      const value = webSocialInfoOf(typeof response.data === 'string' ? response.data : '', id);
+      if (value) webSocialCache.set(id, { value, expires: now() + WEB_SOCIAL_TTL_MS });
+      return value;
+    } catch (error) {
+      logger.warn('Account', `官网热度评分获取失败(series_id=${id}): ${safeMessage(error)}`);
+      return null;
+    }
+  }
+
+  /**
+   * 并发受限地批量取官网热度/评分；单条失败静默跳过。
+   * 取不到的一季留空，不回落 App 侧 play_cnt/score——两种口径混用正是数值跳变的根源。
+   */
+  async function webSocialInfoMap(ids) {
+    const result = new Map();
+    const queue = [...new Set(ids.map(digits).filter(id => /^\d{6,30}$/.test(id)))];
+    const workers = Array.from({ length: Math.min(WEB_SOCIAL_CONCURRENCY, queue.length) }, async () => {
+      for (let id = queue.shift(); id; id = queue.shift()) {
+        const info = await webSocialInfo(id);
+        if (info) result.set(id, info);
+      }
+    });
+    await Promise.all(workers);
+    return result;
   }
 
   // ── App 接口传输（登录 Cookie 显式携带，不复用 requestJson 的匿名注入） ──
@@ -782,10 +845,6 @@ function createAccountService(options = {}) {
             if (!rowId || seen.has(rowId) || rowId === id) continue;
             seen.add(rowId);
             const contentType = Number(row.content_type);
-            // 相关作品行自带评分（score）与播放量（play_cnt）：按红果口径折算成
-            // 「xx万热度」文案，让系列全季里其它季也有热度与评分，而不只是当前季。
-            const playCount = Number(row.play_cnt) || 0;
-            const score = Number(row.score);
             items.push({
               series_id: rowId,
               title: str(row.series_title || row.video_detail?.series_title || row.title || row.book_name),
@@ -797,10 +856,8 @@ function createAccountService(options = {}) {
               season_label: str(row.tag_info?.text) || (row.season_index ? `第${row.season_index}季` : ''),
               disable_play: Boolean(row.disable_play),
               online_at: 0,
-              social_info: {
-                rating: Number.isFinite(score) && score > 0 ? score : null,
-                hot_text: hotText(playCount),
-              },
+              // 热度与评分统一由下方官网详情页补齐，这里不再取 plan 行的 play_cnt/score
+              social_info: null,
             });
           }
         }
@@ -827,6 +884,12 @@ function createAccountService(options = {}) {
           } catch (error) {
             logger.warn('Account', `相关作品上线时间补充失败: ${safeMessage(error)}`);
           }
+        }
+        // 热度与评分统一走官网详情页：与「播放中」当前季同源，避免同一季在列表里数值跳变。
+        // 官网取不到的一季留空，不回落 App 侧 play_cnt/score。
+        if (items.length) {
+          const social = await webSocialInfoMap(items.map(item => item.series_id));
+          for (const item of items) item.social_info = social.get(item.series_id) || null;
         }
         return { success: true, items, self_online_at: selfOnlineAt, notice: items.length ? '' : '暂无相关作品', error: '' };
       } catch (error) {
@@ -979,6 +1042,6 @@ function resetAccountService() { singleton = null; }
 
 module.exports = {
   createAccountService, getAccountService, resetAccountService,
-  CookieJar, parseApiJson, toMs, safeMessage, isWebHost, normalizeCover,
+  CookieJar, parseApiJson, toMs, safeMessage, isWebHost, normalizeCover, webSocialInfoOf,
   WEB_BASE, WEB_QUERY, API_HOST, RELATED_HOSTS,
 };
