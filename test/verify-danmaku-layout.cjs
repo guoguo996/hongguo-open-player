@@ -39,9 +39,35 @@ app.whenReady().then(async () => {
     media.currentTime = 10; media.dispatchEvent(new Event('seeking'));
     const visible = engine._.runningList.map(c => c.text);
     if (!visible.includes('弹幕1') || !visible.includes('弹幕2') || !visible.includes('弹幕3') || visible.includes('弹幕4')) throw new Error('Paused seek did not restore in-flight comments: ' + visible);
-    media.currentTime = 3; media.dispatchEvent(new Event('seeking'));
+    media.currentTime = 2.2; media.dispatchEvent(new Event('seeking'));
     if (!engine._.runningList.some(c => c.text === '弹幕1') || engine._.runningList.some(c => c.text === '弹幕3')) throw new Error('Backward seek did not restore the correct comments');
+    const positions = new Map(engine._.runningList.map(c => [c.text, [c.x, c.y]]));
+    const inherited = engine.snapshotForNextEpisode();
+    if (inherited.length !== 3 || !inherited.every(c => c.time < 0 && !c.node)) throw new Error('Invalid episode snapshot');
     engine.destroy();
+    media.currentTime = 0;
+    const next = new Danmaku({ container:stage, media, comments:[...inherited, { time:0, text:'新一集', likes:999 }], speed:64 });
+    next.seek();
+    const checkPositions = (elapsed) => {
+      for (const [text, [x, y]] of positions) {
+        const c = next._.runningList.find(item => item.text === text);
+        if (!c || c.y !== y || Math.abs(c.x - (x - elapsed * (640 + c.width) / 10)) > 0.01) {
+          throw new Error('Inherited comment jumped or disappeared: ' + text);
+        }
+      }
+    };
+    checkPositions(0);
+    media.currentTime = 0.1;
+    next.seek();
+    checkPositions(0.1);
+    if (!next._.runningList.some(c => c.text === '新一集')) throw new Error('Missing new episode comment');
+    media.currentTime = 10;
+    next.seek();
+    if (next._.runningList.some(c => positions.has(c.text))) throw new Error('Expired inherited comment');
+    media.currentTime = 0;
+    next.seek();
+    checkPositions(0);
+    next.destroy();
     return {maxVisible};
   })()`);
   if (!result.maxVisible) throw new Error('Test did not exercise dense comments');

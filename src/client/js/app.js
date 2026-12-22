@@ -175,6 +175,7 @@ const app = createApp({
     const showDanmakuSettings = ref(false);
     const danmakuLayer = ref(null);
     let danmakuEngine = null;
+    let inheritedDanmaku = [];
     let danmakuResizeObserver = null;
     function stopDanmakuAnimation() {
       danmakuResizeObserver?.disconnect();
@@ -361,11 +362,11 @@ const app = createApp({
           return text;
         }
       }));
+      // 引擎会写入节点和测量结果，重建时只传副本，避免复用旧节点。
+      comments.unshift(...inheritedDanmaku.map(comment => ({ ...comment })));
       danmakuEngine = new Danmaku({ container: layer, media: videoEl.value, comments, speed: danmakuSpeedForWidth(layer.offsetWidth) });
-      if (videoEl.value && !videoEl.value.paused) {
-        danmakuEngine.seek?.();
-        danmakuEngine.play?.();
-      }
+      if (inheritedDanmaku.length || !videoEl.value.paused) danmakuEngine.seek?.();
+      if (!videoEl.value.paused) danmakuEngine.play?.();
       const resize = () => {
         if (!danmakuEngine || !layer.offsetWidth || !layer.offsetHeight) return;
         danmakuEngine.speed = danmakuSpeedForWidth(layer.offsetWidth);
@@ -472,7 +473,13 @@ const app = createApp({
       danmakuEnabled.value = !danmakuEnabled.value;
       savePreferences({ danmakuEnabled: danmakuEnabled.value });
       if (danmakuEnabled.value) { loadDanmaku(true); nextTick(startDanmakuAnimation); }
-      else { stopDanmakuAnimation(); danmakuRequest++; danmakuKey = ''; danmakuItems.value = []; }
+      else {
+        stopDanmakuAnimation();
+        inheritedDanmaku = [];
+        danmakuRequest++;
+        danmakuKey = '';
+        danmakuItems.value = [];
+      }
     }
     // 全剧统一点赞数档位，500 赞及以上使用最高热度颜色。
     function danmakuColor(item) {
@@ -2847,7 +2854,8 @@ const app = createApp({
 
     // ================= 沉浸式剧场与播放逻辑 =================
 
-    function resetPlayback() {
+    function resetPlayback({ inheritDanmaku = false } = {}) {
+      inheritedDanmaku = inheritDanmaku && danmakuEngine ? danmakuEngine.snapshotForNextEpisode() : [];
       bytevc2Session?.stop();
       bytevc2Session = null;
       bytevc2Fallback = null;
@@ -3013,7 +3021,7 @@ const app = createApp({
       beginEpisodeSwitch();
       if (auto) armContinuityGuard();
       saveProgressNow();
-      resetPlayback();
+      resetPlayback({ inheritDanmaku: auto });
       videoErrorMessage.value = '';
       streamRefreshTick.value = 0;
       isBuffering.value = true;
