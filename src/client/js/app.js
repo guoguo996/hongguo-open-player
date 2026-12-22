@@ -99,6 +99,7 @@ const app = createApp({
       nextTick(() => { videoEl.value?.play?.().catch(() => {}); });
     }
     const volume = ref(1.0);
+    const volumePercent = computed(() => Math.round(volume.value * 100));
     const isMuted = ref(false);
     const watchedMap = ref(new Map()); // seriesId -> Set(epIndexes)
     let progressTimer = null;
@@ -3110,13 +3111,19 @@ const app = createApp({
     }
 
     function changeVolume(event) {
+      isMuted.value = volume.value === 0;
       if (videoEl.value) {
-        videoEl.value.volume = parseFloat(volume.value);
-        isMuted.value = (videoEl.value.volume === 0);
+        videoEl.value.volume = volume.value;
         videoEl.value.muted = isMuted.value;
       }
       event?.target?.blur?.();
       keepPlayerFocus();
+    }
+
+    function stepVolume(delta) {
+      volume.value = Math.max(0, Math.min(100, volumePercent.value + delta)) / 100;
+      changeVolume();
+      return savePreferences({ volume: volume.value, isMuted: isMuted.value });
     }
 
     function toggleMute() {
@@ -3784,7 +3791,7 @@ const app = createApp({
       bufferedPercent,
       playedPercent,
       playbackRate, showSpeedMenu, selectSpeed, videoQuality, qualityOptions, qualityLabel, showQualityMenu, selectQuality,
-      volume,
+      volume, volumePercent,
       isMuted,
       hevcSupported,
       currentGroup,
@@ -3810,7 +3817,7 @@ const app = createApp({
       togglePlay,
       seekByClick,
       changeSpeed,
-      changeVolume,
+      changeVolume, stepVolume,
       toggleMute,
       toggleFullscreen,
       fitMode,

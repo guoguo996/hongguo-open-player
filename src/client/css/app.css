@@ -920,6 +920,7 @@ html.platform-mac .app-header {
 }
 
 .controls-toolbar {
+  container: toolbar / inline-size;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -987,6 +988,15 @@ html.platform-mac .app-header {
   width: 70px;
   accent-color: #d45d69;
   cursor: pointer;
+}
+
+.volume-step { width: 24px; }
+
+.volume-value {
+  flex: 0 0 3ch;
+  text-align: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 侧边选集面板 */
@@ -3289,6 +3299,11 @@ html.platform-win .app-header { padding-right: 160px; }
   .brand-suffix { display: none; }
 }
 
+@media (max-width: 959px) {
+  .player-controls { height: auto; }
+  .controls-toolbar, .controls-right { flex-wrap: wrap; }
+}
+
 @media (max-width: 760px) {
   .brand-name { display: none; }
   .nav-tabs { gap: 2px; }
@@ -3336,6 +3351,20 @@ html.platform-win .app-header { padding-right: 160px; }
 /* 清晰度选择：复用倍速按钮/菜单样式，仅补定位锚点 */
 .quality-selector { position: relative; flex: none; }
 .quality-menu { min-width: 96px; }
+
+/* 侧栏展开时，按控制条的实际宽度为音量和全屏按钮留出空间。 */
+@container toolbar (max-width: 840px) {
+  .controls-left, .controls-right { gap: 8px; }
+}
+
+@container toolbar (max-width: 720px) {
+  .controls-left, .controls-right { gap: 4px; }
+  .controls-left .ctrl-btn { width: 24px; }
+  .time-display { margin-left: 0; }
+  .speed-button { min-width: 56px; }
+  .volume-box { gap: 2px; }
+  .volume-slider { width: 48px; }
+}
 
 /* ================= 系列全季对话框 ================= */
 .seasons-modal-overlay {
