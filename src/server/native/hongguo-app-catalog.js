@@ -6,6 +6,7 @@ const SITE = 'https://hongguoduanju.com';
 const CATEGORY_API = '/reading/distribution/category/landpage/v/';
 const RANK_API = '/reading/bookapi/bookmall/cell/change/v';
 const CATEGORIES = { 'real-drama': ['default', 'short_play'], 'comic-drama': ['comic_series', 'comic_series'] };
+const SORTS = new Set(['hot_score', 'online_time', 'hot_collect']);
 const RANKS = { 'hot-drama': ['all', 'ranklist_hot_play_sc'], 'hot-real-drama': ['human', 'human_hot_play'],
   'hot-comic-drama': ['comic_series_rank', 'comic_series_hot_play'] };
 const TIMEOUT_MS = 10000, CACHE_MS = 120000, MAX_SESSIONS = 32, MAX_PAGES = 8;
@@ -88,9 +89,12 @@ function parsePage(payload, category, genre, page, cursor, state, sourceUrl) {
 }
 
 async function browseList(options = {}) {
-  const { category = 'real-drama', genre = '', page = 1, forceRefresh = false, catalogScope = 'default' } = options || {};
+  const { category = 'real-drama', genre = '', sort = 'hot_score', page = 1, forceRefresh = false, catalogScope = 'default' } = options || {};
   const pg = parseSearchInteger(page), ranking = RANKS[category];
   const sourceUrl = `${SITE}/${ranking ? 'rank' : 'category'}/${encodeURIComponent(category)}${pg > 1 ? `?page=${pg}` : ''}`;
+  if (!SORTS.has(sort) || (sort !== 'hot_score' && !Object.hasOwn(CATEGORIES, category))) {
+    return fail(appError('所选分类不支持此排序方式', 'APP_INPUT'), sourceUrl);
+  }
   if ((!Object.hasOwn(CATEGORIES, category) && !Object.hasOwn(RANKS, category) && category !== 'comic') ||
       !['default', 'browse'].includes(catalogScope) || typeof genre !== 'string' || (genre && (!/^cate_\d{1,8}$/.test(genre) || ranking)) || pg === null || pg < 1 || pg > 50) {
     return fail(appError('App 分类、题材或页码无效', 'APP_INPUT'), sourceUrl);
@@ -98,7 +102,7 @@ async function browseList(options = {}) {
   if (category === 'comic') return { success: true, results: [], page: 1, total: 0, totalPages: 0, hasMore: false, genres: [], sourceUrl,
     unsupported: true, emptyMessage: '漫画属于图文阅读，暂不支持视频播放或下载；请切换「漫剧」或打开官网阅读。' };
   // Recommendation refreshes must not invalidate the discovery page's cursor chain.
-  const key = `${catalogScope}\0${category}\0${genre}`;
+  const key = `${catalogScope}\0${category}\0${genre}\0${sort}`;
   let state = sessions.get(key);
   if (state && (state.expires <= Date.now() || (forceRefresh && pg === 1 && !state.pending.get(1)?.forceRefresh))) {
     discard(key, state); state = null;
@@ -136,7 +140,7 @@ async function browseList(options = {}) {
         sub_selected_items: ranking[1], panel_selected_items: '', offset: String(cursor.offset), session_id: cursor.sessionId, filter_ids: '', unlimited_selector_change_type: '0' };
     } else {
       body = { filter_ids: '', req_scene: CATEGORIES[category][0], offset: cursor.offset, need_selector_panel: pg === 1, limit: 30,
-        select_items: { genre: [CATEGORIES[category][1]], sort: ['hot_score'], category_dim_theme: genre ? [genre] : [],
+        select_items: { genre: [CATEGORIES[category][1]], sort: [sort], category_dim_theme: genre ? [genre] : [],
           category_dim_role: [], category_dim_epoch: [], gender: [], online_time: [], creation_status: [] },
         session_id: cursor.sessionId, req_type: pg === 1 ? 'default' : 'only_content', client_req_type: 3 };
     }

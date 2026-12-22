@@ -69,19 +69,22 @@ class DramaService {
     const page = Number(options.page) || 1;
     const category = options.category || 'hot-drama';
     const genre = options.genre || '';
+    const { sort = 'hot_score' } = options;
     const t0 = Date.now();
-    logger.info('DramaService', `获取分类短剧列表 category=${category}, genre="${genre}", page=${page}`);
+    logger.info('DramaService', `获取分类短剧列表 category=${category}, genre="${genre}", sort=${sort}, page=${page}`);
+    let res;
     try {
-      const res = await hgCatalog.browseList({ page, category, genre });
-      if (res && res.success !== false && Array.isArray(res.results)) {
-        logger.info('DramaService', `成功获取分类短剧: 返回 ${res.results.length} 部短剧, total=${res.total}, 耗时 ${Date.now() - t0}ms`);
-        return res;
-      }
+      res = await hgCatalog.browseList({ page, category, genre, sort });
     } catch (e) {
       logger.warn('DramaService', `App端目录获取失败，尝试降级: ${e.message}`);
     }
+    if (res?.code === 'APP_INPUT') throw Object.assign(new Error(res.error), { status: 400 });
+    if (res && res.success !== false && Array.isArray(res.results)) {
+      logger.info('DramaService', `成功获取分类短剧: 返回 ${res.results.length} 部短剧, total=${res.total}, 耗时 ${Date.now() - t0}ms`);
+      return res;
+    }
 
-    if (category !== 'hot-drama' || genre) {
+    if (category !== 'hot-drama' || genre || sort !== 'hot_score') {
       throw Object.assign(new Error('所选分类暂不可用，请稍后重试'), { status: 502 });
     }
     // Only the general hot chart can fall back to a general hot search.

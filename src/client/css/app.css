@@ -401,6 +401,26 @@ html.platform-mac .app-header {
   background-color: rgba(255, 51, 85, 0.08);
 }
 
+.catalog-filters {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-inline-start: auto;
+  color: var(--text-sub);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.catalog-filters select {
+  margin-inline-start: 4px;
+  padding: 5px 8px;
+  background: var(--bg-card);
+  color: var(--text-main);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
 /* 卡片容器 */
 .catalog-container {
   padding: 20px 32px 60px 32px;
@@ -533,6 +553,16 @@ html.platform-mac .app-header {
   color: var(--text-sub);
   padding: 2px 6px;
   border-radius: 4px;
+}
+
+button.card-tag {
+  border: 1px solid var(--border-color);
+  cursor: pointer;
+}
+
+button.card-tag:hover, button.card-tag:focus-visible {
+  color: var(--accent);
+  border-color: var(--accent);
 }
 
 .drama-desc {

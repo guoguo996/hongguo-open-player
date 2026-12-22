@@ -423,8 +423,8 @@ app.get('/api/series/:seriesId/related', async (req, res) => {
  */
 app.get('/api/catalog', async (req, res) => {
   try {
-    const { page, category, genre } = req.query;
-    const data = await dramaService.catalog({ page, category, genre });
+    const { page, category, genre, sort } = req.query;
+    const data = await dramaService.catalog({ page, category, genre, sort });
     res.json(data);
   } catch (err) {
     sendApiError(res, err);
