@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-const { app, BrowserWindow, Menu, shell, dialog, globalShortcut, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, shell, dialog, globalShortcut, ipcMain, screen } = require('electron');
 const path = require('path');
+const { readWindowState, watchWindowState } = require('./window-state');
 
 // 必须在 app.whenReady 之前注入 Chromium 硬件解码与 macOS VideoToolbox HEVC (H.265) 解码开关
 app.commandLine.appendSwitch('enable-features', 'PlatformHEVCDecoderSupport,PlatformHEVCEncoderSupport');
@@ -8,6 +9,7 @@ app.commandLine.appendSwitch('enable-accelerated-video-decode');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let mainWindow = null;
+let saveWindowState = null;
 let serverInstance = null;
 let serverStart = null;
 let windowCreation = null;
@@ -124,11 +126,10 @@ async function buildWindow() {
 
   // 2. 创建原生跨平台桌面窗口 (macOS / Windows / Linux)
   const isMac = process.platform === 'darwin';
+  const stateFile = path.join(process.env.HONGGUO_DATA_DIR, 'window-state.json');
+  const state = readWindowState(stateFile, screen);
   const windowOptions = {
-    width: 1280,
-    height: 840,
-    minWidth: 960,
-    minHeight: 640,
+    ...state.bounds,
     title: '红果播放器',
     backgroundColor: '#0f1015',
     autoHideMenuBar: !isMac, // Windows 下默认隐藏传统菜单栏，保持纯粹现代深色观影质感 (按 Alt 唤出)
@@ -158,8 +159,12 @@ async function buildWindow() {
 
   const window = new BrowserWindow(windowOptions);
   mainWindow = window;
+  saveWindowState = watchWindowState(window, stateFile, screen, state.maximized);
   const appUrl = `http://127.0.0.1:${port}`;
-  window.once('ready-to-show', () => window.show());
+  window.once('ready-to-show', () => {
+    if (state.maximized) window.maximize();
+    window.show();
+  });
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) shell.openExternal(url).catch(console.error);
     return { action: 'deny' };
@@ -188,7 +193,10 @@ async function buildWindow() {
   window.webContents.on('will-navigate', guardNavigation);
   window.webContents.on('will-redirect', guardNavigation);
   window.on('closed', () => {
-    if (mainWindow === window) mainWindow = null;
+    if (mainWindow === window) {
+      mainWindow = null;
+      saveWindowState = null;
+    }
   });
 
   for (let attempt = 1; attempt <= 5; attempt++) {
@@ -418,6 +426,8 @@ if (!gotTheLock) {
     event.preventDefault();
     try { require('../server/services/logger').info('Electron', '应用程序正在退出，保存状态并关闭服务...'); } catch (_) {}
     if (mainWindow && !mainWindow.isDestroyed()) {
+      // destroy() 会跳过窗口的 close 事件。
+      saveWindowState?.();
       mainWindow.destroy();
       mainWindow = null;
     }
