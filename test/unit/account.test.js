@@ -455,6 +455,7 @@ test('互动写入：点赞走 ugc set/v1/，收藏走 bookshelf/video/update/v1
   const collect = await service.setSocialAction({ seriesId: '7705722548046023742', actionType: 1 });
   assert.equal(collect.success, true);
   assert.equal(collect.confirmed, true);
+  assert.equal(collect.favorite.title, '收藏剧');
   assert.equal(captured.length, 2);
   assert.equal(captured[0].method, 'POST');
   assert.deepEqual(JSON.parse(captured[0].body), { action_type: 3, object_type: 6, object_id: '7706514645208534041' });
@@ -479,13 +480,42 @@ test('互动写入：点赞走 ugc set/v1/，收藏走 bookshelf/video/update/v1
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('取消收藏仅在成功回读书架且剧集已消失时确认', async t => {
+  const dir = tmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const seriesId = '7705722548046023742';
+  const replies = [
+    { code: 1 },
+    { code: 0, data: {} },
+    { code: 0, data: { video_shelf_info: [{ series_id: seriesId }] } },
+    { code: 0, data: { video_shelf_info: [] } },
+  ];
+  const service = loggedInService(dir, {
+    '/reading/bookapi/bookshelf/video/update/v1/': () => ok({ code: 0 }),
+    '/reading/bookapi/bookshelf/video/info/v1/': () => ok(replies.shift()),
+  });
+  for (const confirmed of [false, false, false, true]) {
+    const result = await service.setSocialAction({ seriesId, actionType: 2 });
+    assert.equal(result.success, true);
+    assert.equal(result.confirmed, confirmed);
+  }
+});
+
 test('互动写入：重复添加 101045 视为已生效；非法 vid/动作拒绝', async () => {
   const dir = tmpDir();
+  const seriesId = '7705722548046023742';
   const service = loggedInService(dir, {
     '/reading/ugc/action/set/v1/': () => ok({ code: 101045, message: 'DIGG_DUPLICATE_ADD_ERROR' }),
+    '/reading/bookapi/bookshelf/video/update/v1/': () => ok({ code: 101045 }),
+    '/reading/bookapi/bookshelf/video/info/v1/': () => ok({
+      code: 0, data: { video_shelf_info: [{ series_id: seriesId, series_title: '已收藏剧' }] },
+    }),
   });
   const dup = await service.setSocialAction({ vid: '7706514645208534041', actionType: 3 });
   assert.equal(dup.success, true);
+  const repeated = await service.setSocialAction({ seriesId, actionType: 1 });
+  assert.equal(repeated.confirmed, true);
+  assert.equal(repeated.favorite.series_id, seriesId);
   const badVid = await service.setSocialAction({ vid: '0', actionType: 3 });
   assert.equal(badVid.success, false);
   const badType = await service.setSocialAction({ vid: '7706514645208534041', actionType: 9 });

@@ -678,11 +678,14 @@ const app = createApp({
     const account = ref({ logged_in: false, user: null, expired: false, notice: '', storage_encrypted: false });
     const showAccountModal = ref(false);
     const accountTab = ref('login'); // 'login' | 'history' | 'likes' | 'favorites' | 'reserves'
+    function emptyRecordSlot() {
+      return { loading: false, loadingMore: false, saving: false, items: [], notice: '', loaded: false, hasMore: false, nextCursor: 0 };
+    }
     const accountRecords = ref({
-      history: { loading: false, loadingMore: false, items: [], notice: '', loaded: false, hasMore: false, nextCursor: 0 },
-      likes: { loading: false, loadingMore: false, items: [], notice: '', loaded: false, hasMore: false, nextCursor: 0 },
-      favorites: { loading: false, loadingMore: false, items: [], notice: '', loaded: false, hasMore: false, nextCursor: 0 },
-      reserves: { loading: false, loadingMore: false, items: [], notice: '', loaded: false, hasMore: false, nextCursor: 0 },
+      history: emptyRecordSlot(),
+      likes: emptyRecordSlot(),
+      favorites: emptyRecordSlot(),
+      reserves: emptyRecordSlot(),
     });
     const qr = ref({ token: '', qrcode: '', expire_at: 0, countdown: 0, status: 'idle', notice: '', loading: false });
     let qrPollTimer = null;
@@ -699,8 +702,13 @@ const app = createApp({
     const reservingId = ref('');
 
     // ================= 播放右侧互动栏：点赞 / 评论 / 收藏 =================
-    const socialState = ref({ like_count: 0, comment_count: 0, collect_count: 0, liked: false, collected: false });
+    const socialState = ref({ like_count: 0, comment_count: 0, collect_count: 0, liked: false });
     const socialBusy = ref(false);
+    const favoriteIds = computed(() => new Set(account.value.logged_in
+      ? accountRecords.value.favorites.items.map(item => String(item.series_id)) : []));
+    const favoriteBusy = computed(() => accountRecords.value.favorites.loading || accountRecords.value.favorites.saving);
+    const pendingUncollectId = ref('');
+    let pendingUncollectTimer = null;
     const showComments = ref(false);
     const comments = ref({ loading: false, items: [], total: 0, has_more: false, cursor: '', notice: '', key: '' });
     let commentsRequest = 0;
@@ -717,15 +725,14 @@ const app = createApp({
       return activeEpisodes.value.find(e => e.vid_index === activeEpisodeIndex.value)?.vid || '';
     }
 
-    // 从账号云端记录推断当前剧是否已点赞/收藏（记录未加载时保守置 false）。
-    function deriveSocialFlags() {
+    function isFavorite(drama) {
+      return favoriteIds.value.has(String(drama?.series_id));
+    }
+
+    function isActiveSeriesLiked() {
       const seriesId = String(activeSeries.value?.series_id || '');
-      if (!account.value.logged_in || !seriesId) return { liked: false, collected: false };
-      const inList = list => (list || []).some(item => String(item.series_id || item.seriesId || '') === seriesId);
-      return {
-        liked: inList(accountRecords.value.likes?.items),
-        collected: inList(accountRecords.value.favorites?.items),
-      };
+      return account.value.logged_in && !!seriesId && accountRecords.value.likes.items.some(
+        item => String(item.series_id || item.seriesId || '') === seriesId);
     }
 
     async function loadSocialState(force = false) {
@@ -737,15 +744,13 @@ const app = createApp({
       const info = activeSeries.value?.social_info || {};
       const episode = activeEpisodes.value.find(e => String(e.vid) === String(vid));
       const hasEpisodeLikes = episode && Number.isFinite(Number(episode.like_count));
-      const flags = deriveSocialFlags();
       socialState.value = {
         // 点赞数按“本集”取，和红果 App 一致；接口不可用时才回退整剧统计
         like_count: hasEpisodeLikes ? Number(episode.like_count) : (Number(info.like_count) || 0),
         // 收藏数：优先 App 社交接口的整剧收藏数（followed_cnt），官网 social_info 兜底
         collect_count: Number(activeSeries.value?.series_collect_count) || Number(info.favorite_count) || 0,
         comment_count: Number(episode?.comment_count) || socialState.value.comment_count || 0,
-        liked: episode && typeof episode.liked === 'boolean' ? episode.liked : flags.liked,
-        collected: flags.collected,
+        liked: episode && typeof episode.liked === 'boolean' ? episode.liked : isActiveSeriesLiked(),
       };
       // 评论总数：拉首页评论顺带预热抽屉数据。
       const request = ++commentsRequest;
@@ -917,27 +922,68 @@ const app = createApp({
       }
     }
 
-    async function toggleCollect() {
-      if (!account.value.logged_in) { notify('请先扫码登录红果账号'); showAccountModal.value = true; accountTab.value = 'login'; return; }
-      const seriesId = activeSeries.value?.series_id;
-      const vid = currentVid();
-      if (!seriesId || !vid || socialBusy.value) return;
-      socialBusy.value = true;
-      const next = !socialState.value.collected;
+    function clearPendingUncollect() {
+      clearTimeout(pendingUncollectTimer);
+      pendingUncollectId.value = '';
+    }
+
+    // 收藏页与预约一样需要二次确认，只允许对同一部剧执行取消操作。
+    function askUncollect(item) {
+      if (favoriteBusy.value || !isFavorite(item)) return;
+      const confirmed = pendingUncollectId.value === item.series_id;
+      clearPendingUncollect();
+      if (confirmed) return setFavorite(item.series_id, false);
+      pendingUncollectId.value = item.series_id;
+      pendingUncollectTimer = setTimeout(clearPendingUncollect, 5000);
+    }
+
+    function toggleCollect(drama) {
+      return setFavorite(drama?.series_id, !isFavorite(drama));
+    }
+
+    async function setFavorite(id, add) {
+      if (!account.value.logged_in) { openAccountModal('login'); return; }
+      const seriesId = String(id || '');
+      const favorites = accountRecords.value.favorites;
+      if (!seriesId || favoriteBusy.value) return;
+      // 加载失败时先重读，不能把用户看到的「收藏」反转成取消操作。
+      if (!favorites.loaded) {
+        await loadAccountRecords('favorites');
+        if (favorites !== accountRecords.value.favorites) return;
+        if (!favorites.loaded) { notify(favorites.notice || '无法读取收藏记录'); return; }
+      }
+      if (favoriteIds.value.has(seriesId) === add) return;
+      favorites.saving = true;
       try {
-        const res = await fetch('/api/account/collect', {
+        const res = await apiFetch('/api/account/collect', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ series_id: String(seriesId), vid: String(vid), action: next ? 'collect' : 'uncollect' }),
+          body: JSON.stringify({ series_id: seriesId, action: add ? 'collect' : 'uncollect' }),
         }).then(r => r.json());
-        if (res.error) throw new Error(res.error);
-        socialState.value.collected = next;
-        socialState.value.collect_count = Math.max(0, socialState.value.collect_count + (next ? 1 : -1));
-        if (accountRecords.value.favorites?.loaded) loadAccountRecords('favorites', true);
+        if (favorites !== accountRecords.value.favorites) return;
+        if (res.need_login) {
+          notify(res.error || res.notice || '请重新登录红果账号');
+          await loadAccountStatus();
+          return;
+        }
+        if (!res.success) throw new Error(res.error || res.notice || '请稍后重试');
+        if (!res.confirmed || (add && res.favorite?.series_id !== seriesId)) {
+          favorites.loaded = false;
+          notify(res.notice || '操作已提交，等待书架确认');
+          return;
+        }
+        if (add) favorites.items.unshift(res.favorite);
+        else favorites.items = favorites.items.filter(item => String(item.series_id) !== seriesId);
+        favorites.notice = favorites.items.length ? '' : '暂无收藏记录';
+        if (String(activeSeries.value?.series_id) === seriesId) {
+          socialState.value.collect_count = Math.max(0, socialState.value.collect_count + (add ? 1 : -1));
+        }
       } catch (err) {
-        notify('收藏失败：' + (err.message || '请稍后重试'));
+        if (favorites !== accountRecords.value.favorites) return;
+        favorites.loaded = false;
+        notify((add ? '收藏失败：' : '取消收藏失败：') + (err.message || '请稍后重试'));
       } finally {
-        socialBusy.value = false;
-        keepPlayerFocus();
+        favorites.saving = false;
+        if (favorites === accountRecords.value.favorites && String(activeSeries.value?.series_id) === seriesId) keepPlayerFocus();
       }
     }
 
@@ -1101,7 +1147,7 @@ const app = createApp({
       try { await fetch('/api/account/logout', { method: 'POST' }); } catch (_) {}
       account.value = { logged_in: false, user: null, expired: false, notice: '', storage_encrypted: account.value.storage_encrypted };
       qr.value = { token: '', qrcode: '', expire_at: 0, countdown: 0, status: 'idle', notice: '', loading: false };
-      for (const key of Object.keys(accountRecords.value)) accountRecords.value[key] = { loading: false, loadingMore: false, items: [], notice: '', loaded: false, hasMore: false, nextCursor: 0 };
+      for (const key of Object.keys(accountRecords.value)) accountRecords.value[key] = emptyRecordSlot();
       reservedIds.value = new Set();
       accountTab.value = 'login';
       notify('已退出红果账号');
@@ -1144,7 +1190,7 @@ const app = createApp({
     // options.append：红果记录滚动分页续拉（游标续拉，条目去重后追加）。
     async function loadAccountRecords(kind, options = {}) {
       const slot = accountRecords.value[kind];
-      if (!slot || slot.loading || slot.loadingMore) return;
+      if (!slot || slot.loading || slot.loadingMore || slot.saving) return;
       const append = options.append === true && kind === 'history';
       if (append && !slot.hasMore) return;
       if (append) slot.loadingMore = true; else slot.loading = true;
@@ -1154,6 +1200,7 @@ const app = createApp({
           ? `?limit=${RECORD_PAGE_SIZE}${append && slot.nextCursor ? `&before=${slot.nextCursor}` : ''}`
           : '';
         const data = await apiFetch(`/api/account/${kind}${query}`).then(r => r.json());
+        if (slot !== accountRecords.value[kind]) return;
         if (data?.success) {
           const incoming = Array.isArray(data.items) ? data.items : [];
           if (append) {
@@ -1178,13 +1225,14 @@ const app = createApp({
             else if (reserveSubTab.value === 'online' && !onlineCount && upcomingCount) reserveSubTab.value = 'upcoming';
           }
         } else {
-          slot.items = append ? slot.items : [];
+          if (!append && kind !== 'favorites') slot.items = [];
           slot.hasMore = false;
           slot.notice = data?.notice || data?.error || '加载失败';
           if (data?.need_login) await loadAccountStatus();
         }
-        slot.loaded = true;
+        slot.loaded = kind !== 'favorites' || Boolean(data?.success);
       } catch (_) {
+        if (kind === 'favorites') slot.loaded = false;
         slot.notice = '网络异常，加载失败';
       } finally {
         slot.loading = false;
@@ -1235,7 +1283,19 @@ const app = createApp({
     const CLOUD_TAB_KIND = { 'cloud-history': 'history', 'cloud-likes': 'likes', 'cloud-favorites': 'favorites', 'cloud-reserves': 'reserves' };
     const cloudRecordKind = computed(() => CLOUD_TAB_KIND[currentTab.value] || '');
     const isCloudTab = computed(() => !!cloudRecordKind.value);
-    watch(() => account.value.logged_in, logged => { if (logged && cloudRecordKind.value) loadAccountRecords(cloudRecordKind.value); });
+    const accountKey = computed(() => account.value.logged_in ? String(account.value.user?.user_id || '') : null);
+    watch(accountKey, key => {
+      // 替换记录对象，隔离旧账号仍在途的读写请求。
+      accountRecords.value.favorites = emptyRecordSlot();
+      if (key !== null && cloudRecordKind.value) loadAccountRecords(cloudRecordKind.value);
+    });
+    watch([accountKey, currentTab, viewMode], () => {
+      clearPendingUncollect();
+      const showingCards = !isCloudTab.value && !['recommend', 'downloads'].includes(currentTab.value);
+      if (account.value.logged_in && (showingCards || viewMode.value === 'theater') && !accountRecords.value.favorites.loaded) {
+        loadAccountRecords('favorites');
+      }
+    });
 
     // 预约/点赞/收藏记录本身不含观看进度（只有预约记录更只有剧集信息），
     // 回查账号云端播放记录里同一部剧的进度，用于续播。
@@ -2882,7 +2942,7 @@ const app = createApp({
       showComments.value = false;
       socialKey = '';
       commentsRequest++;
-      socialState.value = { like_count: 0, comment_count: 0, collect_count: 0, liked: false, collected: false };
+      socialState.value = { like_count: 0, comment_count: 0, collect_count: 0, liked: false };
       comments.value = { loading: false, items: [], total: 0, has_more: false, cursor: '', notice: '', key: '' };
       viewMode.value = 'catalog';
       if (navigator.mediaSession) { navigator.mediaSession.playbackState = 'none'; navigator.mediaSession.metadata = null; }
@@ -3743,6 +3803,7 @@ const app = createApp({
       if (progressTimer) clearInterval(progressTimer);
       stopQrPolling();
       clearTimeout(pendingReserveTimer);
+      clearPendingUncollect();
     });
 
     return {
@@ -3902,7 +3963,7 @@ const app = createApp({
       socialState, socialBusy, showComments, comments,
       formatCount, openComments, closeComments, loadMoreComments,
       commentLikeBusyId, toggleCommentLike, toggleCommentReplies, loadMoreCommentReplies,
-      toggleLike, toggleCollect,
+      toggleLike, toggleCollect, favoriteBusy, isFavorite, pendingUncollectId, askUncollect, clearPendingUncollect,
       formatRecordTime, formatOnlineDate, recordProgressText
     };
   }
