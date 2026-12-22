@@ -52,7 +52,10 @@ class StreamService {
       'Accept-Encoding': 'identity'
     };
 
-    const guarded = { ...this.requestOptions(url), maxRedirects: 0 };
+    // 媒体 CDN 节点（如 *videocdn302*）会按需 302 跳转到实际存储节点：沿用 guard 的
+    // maxRedirects + beforeRedirect（跳转目标仍强制公网校验），不要在这里关掉重定向，
+    // 否则 axios 会把 302 当成错误抛出，整集直接播放失败。
+    const guarded = { ...this.requestOptions(url) };
     const fragments = new AbortController();
     const transferSignal = signal ? AbortSignal.any([signal, fragments.signal]) : fragments.signal;
     const tasks = [];
@@ -806,8 +809,12 @@ class StreamService {
     } catch (err) {
       console.error(`[StreamService] 播放流服务异常 vid: ${vid}`, err);
       if (res.destroyed) return;
+      // 上游 3xx（如 CDN 302）不能原样回给浏览器：<video> 会把 302 + JSON 当成视频源
+      // 报 Format error，客户端也拿不到可判断的错误码。只透传 4xx/5xx，其余统一 500。
+      const upstream = Number(err?.status);
+      const status = Number.isInteger(upstream) && upstream >= 400 && upstream <= 599 ? upstream : 500;
       if (!res.headersSent) {
-        res.writeHead(err.status || 500, {
+        res.writeHead(status, {
           'Content-Type': 'application/json',
           'X-Stream-Error-Code': err.code || 'STREAM_ERROR',
         });

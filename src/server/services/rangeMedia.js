@@ -10,7 +10,9 @@ const DEFAULT_PRELOAD_WINDOW = 65535;
 
 async function prepareRangeMedia(variant, requestOptions, signal, preloadWindow = DEFAULT_PRELOAD_WINDOW) {
   const headers = { 'Accept-Encoding': 'identity', ...(variant.userAgent ? { 'User-Agent': variant.userAgent } : {}) };
-  const options = { ...requestOptions(variant.url), maxRedirects: 0, headers, signal,
+  // 沿用 guard 的 maxRedirects + beforeRedirect：媒体 CDN 节点会按需 302 跳转，
+  // 关掉重定向会把 302 当成错误（Range 探测与分片读取全部失败）。跳转目标仍强制公网校验。
+  const options = { ...requestOptions(variant.url), headers, signal,
     timeout: 15000, responseType: 'arraybuffer', maxContentLength: 4 * 1024 * 1024 };
   let total;
   let prefix;
