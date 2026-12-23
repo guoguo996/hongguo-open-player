@@ -318,14 +318,15 @@
                 :key="item.series_id + ':' + (item.vid || item.reservation_id || '')"
                 class="record-item"
                 :class="{ 'record-upcoming': item.upcoming, 'record-clickable': !item.upcoming && item.series_id }"
-                :role="!item.upcoming && item.series_id ? 'button' : undefined"
-                :tabindex="!item.upcoming && item.series_id ? 0 : undefined"
                 :title="item.upcoming ? '待上线作品，上线后可在预约记录中查看' : '点击从云端进度继续播放'"
                 @click="!item.upcoming && item.series_id && playFromCloudRecord(item)"
-                @keydown.enter="!item.upcoming && item.series_id && playFromCloudRecord(item)"
               >
                 <img :src="item.cover" class="record-cover" @error="onImageError" alt="" />
-                <div class="record-meta">
+                <div class="record-meta"
+                  :role="!item.upcoming && item.series_id ? 'button' : undefined"
+                  :tabindex="!item.upcoming && item.series_id ? 0 : undefined"
+                  @keydown.enter="!item.upcoming && item.series_id && playFromCloudRecord(item)"
+                >
                   <h4 class="record-title" :title="item.title">{{ item.title || '（未知剧名）' }}</h4>
                   <div class="record-sub">
                     <span v-if="cloudRecordKind === 'history' && item.episode_index">看到第 {{ item.episode_index }} 集<template v-if="item.episode_count"> / 共 {{ item.episode_count }} 集</template></span>
@@ -340,6 +341,14 @@
                     <span v-if="cloudRecordKind === 'favorites' && item.favorited_at">{{ formatRecordTime(item.favorited_at) }}</span>
                   </div>
                 </div>
+                <button v-if="cloudRecordKind === 'favorites' && item.series_id" type="button"
+                  class="record-uncollect" :class="{ confirming: pendingUncollectId === item.series_id }"
+                  :disabled="favoriteBusy" title="5 秒内再次点击确认取消收藏"
+                  :aria-label="(pendingUncollectId === item.series_id ? '确认取消收藏' : '取消收藏') + '《' + item.title + '》'"
+                  @click.stop="askUncollect(item)" @blur="clearPendingUncollect"
+                  @keydown.enter="$event.repeat && $event.preventDefault()">
+                  {{ pendingUncollectId === item.series_id ? '确认取消？' : '取消收藏' }}
+                </button>
                 <span v-if="!item.upcoming && item.series_id" class="record-play-hint" aria-hidden="true">▶</span>
               </div>
             </div>
@@ -393,6 +402,12 @@
               <span v-if="drama.watched_index" class="progress-badge">已看至第 {{ drama.watched_index }} 集</span>
             </div>
             <div class="card-info">
+              <button type="button" class="card-favorite" :disabled="favoriteBusy"
+                :aria-pressed="isFavorite(drama)"
+                :aria-label="(isFavorite(drama) ? '取消收藏' : '收藏') + '《' + drama.series_title + '》'"
+                @click.stop="toggleCollect(drama)">
+                {{ isFavorite(drama) ? '★ 已收藏' : '☆ 收藏' }}
+              </button>
               <h4 class="drama-title" :title="drama.series_title">{{ drama.series_title }}</h4>
               <div class="card-tags">
                 <span v-for="(t, i) in (drama.tags || []).slice(0, 3)" :key="i" class="card-tag">{{ t }}</span>
@@ -491,11 +506,11 @@
             <div class="player-action-rail">
               <button
                 class="rail-btn rail-collect"
-                :class="{ active: socialState.collected }"
-                :disabled="socialBusy"
-                :title="account.logged_in ? (socialState.collected ? '取消收藏' : '收藏') : '登录后收藏'"
-                @click="toggleCollect">
-                <span class="rail-icon">{{ socialState.collected ? '⭐' : '☆' }}</span>
+                :class="{ active: isFavorite(activeSeries) }"
+                :disabled="favoriteBusy"
+                :title="account.logged_in ? (isFavorite(activeSeries) ? '取消收藏' : '收藏') : '登录后收藏'"
+                @click="toggleCollect(activeSeries)">
+                <span class="rail-icon">{{ isFavorite(activeSeries) ? '⭐' : '☆' }}</span>
                 <span class="rail-count">{{ formatCount(socialState.collect_count) }}</span>
               </button>
               <button

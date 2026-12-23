@@ -282,6 +282,21 @@
   font-size: 11px;
 }
 .record-play-hint { color: var(--accent); font-size: 14px; flex: none; }
+.card-favorite, .record-uncollect {
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-sub);
+  font-size: 12px;
+  cursor: pointer;
+}
+.card-favorite { align-self: flex-start; margin-bottom: 8px; }
+.card-favorite[aria-pressed="true"] { color: #fbbf24; }
+.record-uncollect { min-width: 7em; }
+.card-favorite:hover:not(:disabled), .record-uncollect:hover:not(:disabled) { border-color: var(--accent); }
+.card-favorite:disabled, .record-uncollect:disabled { cursor: wait; opacity: 0.65; }
 .record-notice { margin: 10px 0 0; color: var(--text-dim); font-size: 12px; }
 
 /* 相关作品弹窗现在只有列表内容：放宽宽度与列表高度，避免在 86vh 内显得局促 */
@@ -335,7 +350,7 @@
   flex: none;
 }
 .reserve-btn:hover:not(:disabled) { background: var(--accent); color: #fff; }
-.reserve-btn.confirming { background: #fbbf24; border-color: #fbbf24; color: #1c1917; font-weight: 600; }
+.reserve-btn.confirming, .record-uncollect.confirming { background: #fbbf24; border-color: #fbbf24; color: #1c1917; font-weight: 600; }
 .reserve-btn.reserved { border-color: var(--border-color); color: var(--text-dim); cursor: default; }
 .related-play-btn {
   border: 1px solid var(--border-color);

@@ -730,7 +730,8 @@ function createAccountService(options = {}) {
     if (!loggedIn()) return needLogin();
     try {
       const payload = await apiRequest('/reading/bookapi/bookshelf/video/info/v1/', {});
-      const rows = Array.isArray(payload?.data?.video_shelf_info) ? payload.data.video_shelf_info : [];
+      const rows = payload?.data?.video_shelf_info;
+      if (!Array.isArray(rows)) return fail('收藏记录格式异常，请稍后重试');
       const items = [];
       const seen = new Set();
       for (const row of rows) {
@@ -738,7 +739,7 @@ function createAccountService(options = {}) {
         const video = row.video_data && typeof row.video_data === 'object' ? row.video_data : row;
         const seriesId = digits(video.series_id || row.series_id || row.book_id);
         const title = str(row.series_title || video.title || row.book_name);
-        if (!seriesId || !title || seen.has(seriesId)) continue;
+        if (!seriesId || seen.has(seriesId)) continue;
         seen.add(seriesId);
         items.push({
           series_id: seriesId,
@@ -950,22 +951,21 @@ function createAccountService(options = {}) {
       }
       try {
         await apiRequest('/reading/bookapi/bookshelf/video/update/v1/', {}, { payload: JSON.stringify(body), gzip: false });
-        // code=0 只是回执，回读书架确认才算成功（与预约同一纪律）。
-        let confirmed = false;
-        try {
-          const list = await favorites();
-          confirmed = Boolean(list.success && list.items.some(item => item.series_id === bookId)) === add;
-        } catch (_) { /* 回读失败不影响提交回执 */ }
-        logger.info('Account', `收藏写入: series_id=${bookId}, add=${add}, confirmed=${confirmed}`);
-        return {
-          success: true, confirmed, series_id: bookId, error: '',
-          notice: confirmed ? '' : '操作已提交，但书架暂未确认，请稍后在收藏记录中查看',
-        };
       } catch (error) {
-        if (error?.businessCode === 101045) return { success: true, error: '', notice: '该操作已生效' };
-        logger.warn('Account', `收藏写入失败(at=${type}): ${safeMessage(error)}`);
-        return { success: false, error: '操作失败，请稍后重试' };
+        if (error?.businessCode !== 101045) {
+          logger.warn('Account', `收藏写入失败(at=${type}): ${safeMessage(error)}`);
+          return { success: false, error: '操作失败，请稍后重试' };
+        }
       }
+      // 重复添加也回读确认。回读失败不等于剧集已移除，成功时复用书架条目，避免客户端再次拉取。
+      const list = await favorites();
+      const favorite = list.items.find(item => item.series_id === bookId);
+      const confirmed = list.success && (Boolean(favorite) === add);
+      logger.info('Account', `收藏写入: series_id=${bookId}, add=${add}, confirmed=${confirmed}`);
+      return {
+        success: true, confirmed, series_id: bookId, favorite: confirmed && add ? favorite : undefined, error: '',
+        notice: confirmed ? '' : '操作已提交，但书架暂未确认，请稍后在收藏记录中查看',
+      };
     }
     const id = digits(vid);
     if (!/^\d{6,30}$/.test(id)) return { success: false, error: '互动请求参数无效' };

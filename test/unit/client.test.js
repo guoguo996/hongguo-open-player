@@ -17,6 +17,90 @@ function client(fetch, overrides = {}) {
 }
 const response = data => ({ ok: true, json: async () => data });
 
+test('列表收藏按剧集写入，复用回读结果，重复点击不重复提交', async () => {
+  const drama = { series_id: '7705722548046023742', series_title: '测试剧' };
+  const favorite = { series_id: drama.series_id, title: drama.series_title, favorited_at: 123 };
+  const requests = [];
+  const state = client(async (url, options) => {
+    requests.push([url, options && JSON.parse(options.body)]);
+    if (url === '/api/account/favorites') return response({ success: true, items: [] });
+    return response({ success: true, confirmed: true, favorite });
+  });
+  state.account.value.logged_in = true;
+  await state.loadAccountRecords('favorites');
+  await Promise.all([state.toggleCollect(drama), state.toggleCollect(drama)]);
+  assert.equal(state.isFavorite(drama), true);
+  assert.equal(state.accountRecords.value.favorites.items[0].favorited_at, 123);
+  assert.equal(state.socialState.value.collect_count, 0);
+  state.activeSeries.value = drama;
+  state.socialState.value.collect_count = 4;
+  await state.toggleCollect(state.activeSeries.value);
+  assert.equal(state.isFavorite(drama), false);
+  assert.equal(state.socialState.value.collect_count, 3);
+  assert.deepEqual(requests, [
+    ['/api/account/favorites', undefined],
+    ['/api/account/collect', { series_id: drama.series_id, action: 'collect' }],
+    ['/api/account/collect', { series_id: drama.series_id, action: 'uncollect' }],
+  ]);
+});
+
+test('收藏页取消需在 5 秒内对同一部剧确认，书架未确认时保留记录', async () => {
+  const a = { series_id: '123456' }, b = { series_id: '654321' };
+  const writes = [];
+  let expire;
+  const state = client(async (url, options) => {
+    if (url === '/api/account/favorites') return response({ success: true, items: [a, b] });
+    writes.push(JSON.parse(options.body));
+    return response({ success: true, confirmed: writes.length > 1 });
+  }, { setTimeout(fn, ms) { if (ms === 5000) expire = fn; } });
+  state.account.value.logged_in = true;
+  await state.loadAccountRecords('favorites');
+  state.askUncollect(a);
+  assert.equal(state.pendingUncollectId.value, a.series_id);
+  expire();
+  assert.equal(state.pendingUncollectId.value, '');
+  state.askUncollect(a);
+  state.askUncollect(b);
+  assert.equal(writes.length, 0);
+  await state.askUncollect(b);
+  assert.deepEqual(writes, [{ series_id: b.series_id, action: 'uncollect' }]);
+  assert.equal(state.isFavorite(b), true);
+  assert.equal(state.pendingUncollectId.value, '');
+  state.askUncollect(b);
+  await state.askUncollect(b);
+  assert.equal(state.isFavorite(b), false);
+  assert.equal(state.isFavorite(a), true);
+});
+
+test('书架加载失败或重读时发现已收藏，不把原本的收藏请求反转为取消', async () => {
+  const drama = { series_id: '123456' };
+  const urls = [];
+  const state = client(async url => {
+    urls.push(url);
+    return response(urls.length === 1 ? { success: false } : { success: true, items: [drama] });
+  });
+  state.account.value.logged_in = true;
+  await state.toggleCollect(drama);
+  await state.toggleCollect(drama);
+  assert.deepEqual(urls, ['/api/account/favorites', '/api/account/favorites']);
+  assert.equal(state.isFavorite(drama), true);
+});
+
+test('退出账号后丢弃迟到的收藏回执', async () => {
+  const drama = { series_id: '123456' };
+  let finish;
+  const state = client(url => url === '/api/account/collect'
+    ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(response({ success: true })));
+  state.account.value.logged_in = true;
+  state.accountRecords.value.favorites.loaded = true;
+  const saving = state.toggleCollect(drama);
+  await state.logoutAccount();
+  finish(response({ success: true, confirmed: true, favorite: drama }));
+  await saving;
+  assert.equal(state.accountRecords.value.favorites.items.length, 0);
+  assert.equal(state.favoriteBusy.value, false);
+});
+
 test('late catalog responses cannot replace the active tab; search pagination keeps keyword', async () => {
   const requests = [];
   const state = client(url => url === '/api/search-history' ? Promise.resolve(response([])) : new Promise(resolve => requests.push({ url, resolve })));
