@@ -197,20 +197,25 @@
         var commentStart = that.media ? comment.time : comment._utc;
         return width - (width + comment.width) * (time - commentStart) / duration;
       };
-      for (var y = 0; y + cmt.height <= this._.height; y += Math.max(1, cmt.height)) {
-        var available = true;
+      var hasRoom = function(y) {
         for (var index = 0; index < running.length; index++) {
           var previous = running[index];
           if (previous.mode !== 'rtl' || y >= previous.y + previous.height || y + cmt.height <= previous.y) continue;
-          var previousStart = this.media ? previous.time : previous._utc;
+          var previousStart = that.media ? previous.time : previous._utc;
           var end = Math.min(start + duration, previousStart + duration);
           var cmtAhead = (xAt(cmt, ct) - xAt(previous, ct) - previous.width >= 8) &&
                          (xAt(cmt, end) - xAt(previous, end) - previous.width >= 8);
           var prevAhead = (xAt(previous, ct) - xAt(cmt, ct) - cmt.width >= 8) &&
                           (xAt(previous, end) - xAt(cmt, end) - cmt.width >= 8);
-          if (!cmtAhead && !prevAhead) { available = false; break; }
+          if (!cmtAhead && !prevAhead) return false;
         }
-        if (available) return y;
+        return true;
+      };
+      if (cmt.previousY >= 0 && cmt.previousY + cmt.height <= this._.height && hasRoom(cmt.previousY)) {
+        return cmt.previousY;
+      }
+      for (var y = 0; y + cmt.height <= this._.height; y += Math.max(1, cmt.height)) {
+        if (hasRoom(y)) return y;
       }
       return null;
     }
@@ -309,6 +314,10 @@
       }
       if (pendingList.length > 1) {
         pendingList.sort(function(a, b) {
+          // Restore occupied lanes before assigning new comments, regardless of likes.
+          var aInherited = a.previousY !== undefined;
+          var bInherited = b.previousY !== undefined;
+          if (aInherited !== bInherited) return aInherited ? -1 : 1;
           var diff = (b.likes || 0) - (a.likes || 0);
           if (diff !== 0) return diff;
           return (a.time || 0) - (b.time || 0);
@@ -383,7 +392,7 @@
     }
     this.clear();
     resetSpace(this._.space);
-    var earliest = Math.max(0, this.media.currentTime - this._.duration);
+    var earliest = this.media.currentTime - this._.duration;
     var left = 0, right = this.comments.length;
     while (left < right) {
       var mid = (left + right) >>> 1;
@@ -618,6 +627,18 @@
   };
   Danmaku.prototype.seek = function() {
     return seek.call(this);
+  };
+  Danmaku.prototype.snapshotForNextEpisode = function() {
+    var end = this.media.currentTime;
+    var duration = this._.duration;
+    return this._.runningList.filter(function(cmt) {
+      return cmt.mode === 'rtl' && cmt.time < end && end - cmt.time < duration;
+    }).map(function(cmt) {
+      return {
+        time: cmt.time - end, previousY: cmt.y,
+        text: cmt.text, render: cmt.render, style: cmt.style, likes: cmt.likes
+      };
+    });
   };
   Object.defineProperty(Danmaku.prototype, 'speed', speed);
 

@@ -1047,6 +1047,47 @@ test('danmaku engine receives episode comments and is replaced when switching ep
   assert.equal(instances.at(-1).options.comments.length, 1);
 });
 
+test('自动连播在新弹幕加载前后保留快照，手动切集和关闭弹幕清除快照', async () => {
+  let engine;
+  let finishLoading;
+  class FakeDanmaku {
+    constructor({ comments }) { this.comments = comments; engine = this; }
+    snapshotForNextEpisode() { return [{ time: -3, previousY: 32 }]; }
+    seek() { this.seeked = true; }
+    destroy() {}
+  }
+  const episodes = [1, 2].map(n => ({ vid: String(n), vid_index: n }));
+  const state = client(async url => {
+    if (url.startsWith('/api/series/')) return response({ series_id: '123456', episodes });
+    if (url === '/api/danmaku/123456/2') return new Promise(resolve => { finishLoading = resolve; });
+    return response({ success: true, items: [{ time: 2, text: '本集' }] });
+  }, { Danmaku: FakeDanmaku });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  state.videoEl.value = { paused: true, pause() {}, async play() {} };
+  state.danmakuLayer.value = { offsetWidth: 800, offsetHeight: 96 };
+  await state.openTheater({ series_id: '123456' });
+  await tick();
+  state.onEnded({ target: state.videoEl.value });
+  assert.equal(engine.seeked, true);
+  assert.deepEqual(Array.from(engine.comments, c => c.time), [-3]);
+  engine.comments[0].node = {}; // 模拟引擎写入 DOM 节点
+  finishLoading(response({ success: true, items: [{ time: 1, text: '第二集' }] }));
+  await tick();
+  assert.deepEqual(Array.from(engine.comments, c => c.time), [-3, 1]);
+  assert.equal(engine.comments[0].node, undefined);
+  assert.equal(engine.comments[0].previousY, 32);
+  state.switchEpisode(episodes[0]);
+  await tick();
+  assert.deepEqual(Array.from(engine.comments, c => c.time), [2]);
+  state.onEnded({ target: state.videoEl.value });
+  state.toggleDanmaku();
+  state.toggleDanmaku();
+  await tick();
+  finishLoading(response({ success: true, items: [{ time: 7, text: '迟到的响应' }] }));
+  await tick();
+  assert.deepEqual(Array.from(engine.comments, c => c.time), [2]);
+});
+
 test('seekFromSlider and finishScrubbing invoke danmakuEngine seek', async () => {
   let seekCalled = 0;
   class FakeDanmaku {
