@@ -435,7 +435,7 @@ const app = createApp({
     const danmakuOpacity = ref(0.8);
     // 弹幕字号（通过 +/- 按钮调整，同时决定弹幕层每行的行高）
     const DANMAKU_FONT_SIZE_MIN = 12;
-    const DANMAKU_FONT_SIZE_MAX = 45;
+    const DANMAKU_FONT_SIZE_MAX = 55;
     const danmakuFontSize = ref(20);
     function changeDanmakuFontSize(delta) {
       const current = Number(danmakuFontSize.value) || 20;
