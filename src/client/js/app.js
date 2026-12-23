@@ -2359,7 +2359,11 @@ const app = createApp({
       const series = activeSeries.value;
       if (!series?.series_title || !Array.isArray(items) || items.length === 0) return;
       const { baseTitle } = parseSeasonInfoLoose(series.series_title);
-      const existing = seasonsCache.get(baseTitle) || relatedSeasons.value || [];
+      // 仅合并属于当前剧的已有列表；过渡展示的上一部剧数据不能混进当前系列
+      const previous = (relatedSeasons.value || []).some(s => s.series_id === series.series_id)
+        ? relatedSeasons.value
+        : [];
+      const existing = seasonsCache.get(baseTitle) || previous;
       const result = buildSeasonsFromRelated(makeCurrentSeasonItem(series, selfOnlineAt), items, existing);
       seasonsCache.set(baseTitle, result);
       relatedSeasons.value = result;
@@ -2368,7 +2372,7 @@ const app = createApp({
     async function fetchRelatedSeasons(series) {
       if (!series || !series.series_title) {
         relatedSeasons.value = [];
-        seriesBaseTitle.value = '';
+        isCheckingSeasons.value = false;
         return;
       }
       const requestId = ++currentSeasonsRequest;
@@ -2379,9 +2383,13 @@ const app = createApp({
       const cached = seasonsCache.get(baseTitle);
       if (cached && Array.isArray(cached) && cached.length > 0) {
         relatedSeasons.value = cached;
+        // 若上一次请求尚未结束，切到已缓存剧目时也要复位 loading 状态
+        isCheckingSeasons.value = false;
         return;
       }
 
+      // 新数据返回前清空旧剧列表，面板一直展示 loading，不展示旧数据也不空白
+      relatedSeasons.value = [];
       isCheckingSeasons.value = true;
       try {
         // 官方相关作品接口优先：系列全季直接复用相关作品数据（与弹窗同一来源）
@@ -2893,6 +2901,9 @@ const app = createApp({
       const request = ++theaterRequest;
       videoErrorMessage.value = '';
       isBuffering.value = true;
+      // 切剧（含详情请求阶段）先清空旧系列列表并进入 loading，新数据出来前不展示旧数据
+      relatedSeasons.value = [];
+      isCheckingSeasons.value = true;
       reportClientLog('INFO', `打开短剧剧场: 《${drama.series_title || ''}》(seriesId=${drama.series_id})`);
       try {
         // 云端记录跳集时把目标集号告诉服务端，详情响应期间后台预热对应集的 SDK 模型
@@ -2985,6 +2996,7 @@ const app = createApp({
         console.error('打开剧场失败:', err);
         notify('加载剧集失败: ' + err.message);
         isBuffering.value = false;
+        isCheckingSeasons.value = false;
       }
     }
 

@@ -650,7 +650,7 @@
               :class="{ active: sidebarTab === 'seasons' }"
               @click="sidebarTab = 'seasons'"
             >
-              <span>系列全季 ({{ relatedSeasons.length }})</span>
+              <span>{{ isCheckingSeasons ? '系列全季' : ('系列全季 (' + relatedSeasons.length + ')') }}</span>
             </button>
             <button
               type="button"
@@ -698,10 +698,18 @@
           <!-- 模式二: 侧栏系列全季面板 (按季排好序) -->
           <div v-show="sidebarTab === 'seasons'" class="sidebar-seasons-panel">
             <div class="sidebar-seasons-panel-header">
-              <span class="panel-header-title">已按剧集顺序排好序</span>
+              <span class="panel-header-title sidebar-seasons-status">
+                <span v-if="isCheckingSeasons && relatedSeasons.length > 0" class="spinner-small"></span>
+                <span>{{ isCheckingSeasons ? '正在加载系列全季…' : '已按剧集顺序排好序' }}</span>
+              </span>
               <button type="button" class="panel-expand-btn" @click="openSeasonsModal" title="弹窗大图浏览">⛶ 弹窗大图</button>
             </div>
             <div class="sidebar-seasons-list">
+              <div v-if="relatedSeasons.length === 0" class="sidebar-seasons-loading">
+                <div class="spinner"></div>
+                <span>正在加载系列全季，请稍候…</span>
+              </div>
+              <template v-else>
               <div 
                 v-for="season in relatedSeasons" 
                 :key="season.series_id"
@@ -739,6 +747,7 @@
                   {{ reservedIds.has(season.series_id) ? '已预约' : reservingId === season.series_id ? '提交中…' : pendingReserveId === season.series_id ? '确认预约？' : '预约' }}
                 </button>
               </div>
+              </template>
             </div>
           </div>
 
