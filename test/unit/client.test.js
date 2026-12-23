@@ -270,6 +270,32 @@ test('volume adjustment clears mute and resume hydrates only recorded watched ep
   assert.equal(state.isBuffering.value, true);
 });
 
+test('音量按钮与滑块同步，按 5 个百分点调节并保存音量和静音状态', async () => {
+  const saved = [];
+  const state = client(async (url, options) => {
+    if (url === '/api/preferences') saved.push(JSON.parse(options.body));
+    return response({});
+  });
+  state.videoEl.value = {};
+  state.volume.value = 0.1;
+  state.changeVolume();
+  for (const [delta, expected] of [[-5, 5], [-5, 0], [5, 5]]) {
+    await state.stepVolume(delta);
+    assert.equal(state.volumePercent.value, expected);
+    assert.equal(state.videoEl.value.volume, expected / 100);
+    assert.equal(state.videoEl.value.muted, expected === 0);
+    assert.deepEqual(saved.at(-1), { volume: expected / 100, isMuted: expected === 0 });
+  }
+  state.volume.value = 0.98;
+  await state.stepVolume(5);
+  assert.equal(state.volumePercent.value, 100);
+  assert.equal(state.videoEl.value.volume, 1);
+  state.volume.value = 0.02;
+  await state.stepVolume(-5);
+  assert.equal(state.volumePercent.value, 0);
+  assert.equal(state.videoEl.value.muted, true);
+});
+
 test('scrubbing clamps positions and ignores playback time updates while dragging', () => {
   const state = client(async () => response([]));
   state.duration.value = 100;

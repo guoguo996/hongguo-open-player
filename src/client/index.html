@@ -612,7 +612,13 @@
                 <!-- 音量 -->
                 <div class="volume-box">
                   <button class="ctrl-btn volume-btn" @click="toggleMute">{{ isMuted ? '🔇' : '🔊' }}</button>
-                  <input type="range" min="0" max="1" step="0.05" v-model="volume" @input="changeVolume" @change="savePreferences({ volume: Number(volume), isMuted })" class="volume-slider"/>
+                  <input type="range" min="0" max="1" step="0.05" class="volume-slider" aria-label="音量"
+                    v-model.number="volume" @input="changeVolume" @change="savePreferences({ volume, isMuted })"/>
+                  <button type="button" class="ctrl-btn volume-step" :disabled="volume <= 0"
+                    title="音量降低 5%" aria-label="音量降低 5%" @click="stepVolume(-5)">−</button>
+                  <span class="volume-value">{{ volumePercent }}</span>
+                  <button type="button" class="ctrl-btn volume-step" :disabled="volume >= 1"
+                    title="音量提高 5%" aria-label="音量提高 5%" @click="stepVolume(5)">+</button>
                 </div>
                 <!-- 全屏 -->
                 <button class="ctrl-btn" @click="toggleFullscreen" title="全屏 (F)">⛶</button>
