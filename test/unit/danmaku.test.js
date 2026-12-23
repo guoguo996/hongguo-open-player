@@ -155,6 +155,78 @@ test('fetchDanmaku reports 本集暂无弹幕 when video naturally ends with 0 c
   danmaku.resetDanmakuCache();
 });
 
+test('fetchDanmaku supplements sparse primary device results from extra identities and deduplicates', async () => {
+  danmaku.resetDanmakuCache();
+  danmaku.setDeviceIdentity({ deviceId: '111222333444555', installId: '666777888999000' });
+
+  const row = (text, ms) => ({
+    comment: { common: { group_id: '123456', status: '1', content: { text } }, expand: { offset_time: ms }, stat: { digg_count: 2 } }
+  });
+  const pagePayload = (rows, hasMore = false) => ({
+    data: { code: 0, data: { data_list: rows, common_list_info: { has_more: hasMore, cursor: hasMore ? '{"end_offset_time":64000}' : '' } } }
+  });
+  // 备用设备返回与主设备重叠及新增的弹幕，验证跨设备合并去重与按时间排序
+  const result = await danmaku.fetchDanmaku({
+    seriesId: '654321',
+    vid: '123456',
+    transport: async (url) => {
+      const dev = new URL(url).searchParams.get('device_id');
+      if (dev === '111222333444555') return pagePayload([row('主设备B', 2000), row('主设备A', 1000)]);
+      return pagePayload([row('备用C', 500), row('主设备A', 1000)]);
+    },
+    supplement: true,
+    fresh: true
+  });
+
+  assert.equal(result.success, true);
+  assert.deepEqual(result.items.map(i => i.text), ['备用C', '主设备A', '主设备B']);
+  assert.equal(result.notice, '', '上游自然结束时不再提示仅载入前 N 条');
+  danmaku.resetDanmakuCache();
+});
+
+test('fetchDanmaku stops after sparse upstream pages without misleading limit notice and keeps duration fixed', async () => {
+  danmaku.resetDanmakuCache();
+  danmaku.setDeviceIdentity({ deviceId: '111222333444555', installId: '666777888999000' });
+
+  const bodies = [];
+  const row = (text, ms) => ({
+    comment: { common: { group_id: '123456', status: '1', content: { text } }, expand: { offset_time: ms } }
+  });
+  const mockTransport = async (url, bodyStr) => {
+    bodies.push(JSON.parse(bodyStr));
+    if (bodies.length === 1) {
+      return {
+        data: {
+          code: 0,
+          data: {
+            data_list: [row('仅有弹幕1', 12000), row('仅有弹幕2', 27000)],
+            common_list_info: { has_more: true, cursor: '{"start_offset_time":1,"end_offset_time":64000}' },
+            extra: { next_query_danmaku_list_time: 64000 }
+          }
+        }
+      };
+    }
+    return {
+      data: {
+        code: 0,
+        data: {
+          data_list: [],
+          common_list_info: { has_more: true, cursor: '{"end_offset_time":128000}' },
+          extra: { next_query_danmaku_list_time: bodies.length * 64000 }
+        }
+      }
+    };
+  };
+
+  const result = await danmaku.fetchDanmaku({ seriesId: '654321', vid: '123456', transport: mockTransport, fresh: true });
+  assert.equal(result.items.length, 2);
+  assert.equal(result.truncated, false);
+  assert.equal(result.notice, '');
+  assert.equal('start_offset_time' in bodies[1].business_param, false, '有 cursor 时不再传冲突的 start_offset_time');
+  for (const b of bodies) assert.equal(b.business_param.playlet_item_duration, 3600000, '时长固定不逐页累加');
+  danmaku.resetDanmakuCache();
+});
+
 test('Danmaku DOM engine provides play, pause, seek on prototype', () => {
   const Danmaku = require('../../src/client/js/danmaku.dom');
   assert.equal(typeof Danmaku.prototype.play, 'function');

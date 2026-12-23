@@ -50,7 +50,9 @@ const PAGE_COUNT = 90;                 // 单次向上游要的条数
 const MAX_PAGES = 40;                  // 分页上限，防死循环
 const MAX_ITEMS = 3000;                // 单集上限，防内存与 IPC 载荷失控
 const REQUEST_TIMEOUT = 20000;
-const EFFECTIVE_DURATION_MS = 3600000; // 单次请求声明的"剧集时长"
+const EFFECTIVE_DURATION_MS = 3600000; // 单次请求声明的"剧集时长"（固定值，勿逐页累加）
+const SUPPLEMENT_MIN_ITEMS = 30;       // 主设备拉到少于此条数时，用备用设备补拉精选子集
+const SUPPLEMENT_DEVICES = 4;          // 补拉备用随机设备数（并发）
 const MAX_DURATION_MS = 24 * 60 * 60 * 1000; // 上游窗口上限，超过会被拒
 const MAX_EMPTY_PAGES = 5;             // 连续空页就停（约 2.5 分钟窗口），避免片头空窗被误判为故障
 const PAGE_GAP_MS = 120;               // 相邻分页间隔，别把上游打急
@@ -287,6 +289,14 @@ function parsePage(payload, vid) {
 // ── 请求 ──────────────────────────────────────────────────────────────────
 
 function buildBody(vid, bookId, start, duration, cursor = '') {
+  const businessParam = {
+    book_id: bookId,
+    playlet_item_duration: duration,
+    need_danmaku_guide_type: [1, 3, 4, 2],
+  };
+  // 翻页已有 cursor 时不再另传 start_offset_time：上游 cursor 内的起点（如 64001）
+  // 与 nextMs（64000）差 1ms，两者同传会干扰上游窗口定位导致返回量骤减。
+  if (start !== null && start !== undefined) businessParam.start_offset_time = start;
   return {
     comment_source: 601,
     server_channel: 1000,
@@ -298,12 +308,7 @@ function buildBody(vid, bookId, start, duration, cursor = '') {
     cursor: typeof cursor === 'string' ? cursor : '',
     aid: 8662,
     compliance_status: 0,
-    business_param: {
-      book_id: bookId,
-      start_offset_time: start,
-      playlet_item_duration: duration,
-      need_danmaku_guide_type: [1, 3, 4, 2],
-    },
+    business_param: businessParam,
   };
 }
 
@@ -415,6 +420,88 @@ function present(result, items, limit) {
  * @returns {Promise<{success:boolean, source:string, items:Array<{time:number,text:string,color:string,mode:string}>, notice:string, error:string}>}
  *          按时间升序；任何异常都转成 `success:false` + 中文说明，不抛出。
  */
+/**
+ * 用单个设备身份抓取一页起的弹幕序列并清洗去重。
+ *
+ * 上游会按匿名设备指纹分配精选弹幕子集：同一设备无论怎么调窗口参数都只分到固定份额。
+ * 连续空页/游标异常导致的提前结束不记为本地条数截断（truncated 仅表示达到 MAX_ITEMS 上限）。
+ */
+async function collectForIdentity({ vid, bookId, device, transport, now, random }) {
+  const collected = [];
+  const seen = new Set();
+  let start = 0;
+  let lastNextMs = 0;
+  let cursor = '';
+  let emptyPages = 0;
+  let truncated = false;
+  let failure = '';
+
+  try {
+    for (let page = 0; page < MAX_PAGES; page++) {
+      if (page > 0) await new Promise(resolve => setTimeout(resolve, PAGE_GAP_MS));
+
+      let payload;
+      try {
+        // 有 cursor 时由 cursor 定位分页窗口，不再重复传 start_offset_time；时长固定不累加。
+        const reqStart = cursor ? null : start;
+        payload = await requestWindow({
+          vid, bookId, start: reqStart, duration: EFFECTIVE_DURATION_MS, cursor, transport, now, random, device,
+        });
+      } catch (error) {
+        failure = error?.code === 'DANMAKU_IDENTITY_IO'
+          ? '弹幕本机配置读取或保存失败，请检查资料目录权限后重试'
+          : collected.length
+          ? '后续弹幕加载中断，已保留已获取的部分'
+          : error?.code === 'ECONNABORTED' || error?.name === 'TimeoutError' || error?.code === 'ERR_CANCELED'
+            ? '弹幕接口响应超时（已用官方签名请求），可稍后再试'
+            : error?.response
+              ? `弹幕接口不可用（HTTP ${Number.isInteger(error.response.status) ? error.response.status : '错误'}），已尝试官方签名请求；可改用「本集评论」`
+              : '弹幕接口暂不可用（已尝试官方签名请求），请稍后重试';
+        break;
+      }
+
+      const { items: pageItems, nextMs, hasMore, cursor: nextCursor } = parsePage(payload, vid);
+      if (nextCursor) cursor = nextCursor;
+      if (pageItems.length) emptyPages = 0;
+      else emptyPages++;
+
+      for (const item of pageItems) {
+        const seconds = toSeconds(item.timeRaw);
+        if (seconds === null) continue;
+        const text = cleanControl(item.text);
+        if (!text || text.length > MAX_TEXT_LEN) continue;
+        const key = `${seconds.toFixed(3)}|${text}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        collected.push({ time: seconds, text, likes: item.likes, color: item.color, mode: item.mode });
+        if (collected.length >= MAX_ITEMS) break;
+      }
+
+      if (collected.length >= MAX_ITEMS) {
+        truncated = true;
+        break;
+      }
+      if (nextMs === null) {
+        if (hasMore === true && !collected.length) failure = '弹幕接口未返回有效分页，请稍后重试';
+        break;
+      }
+      if (nextMs <= lastNextMs || nextMs > MAX_TIME_SECONDS * 1000) {
+        if (!collected.length && page === 0) failure = '弹幕接口未返回有效分页，请稍后重试';
+        break;
+      }
+      // 上游说"还有更多"但连续给空页：直接停止，保留已拿到的精选弹幕，不误报本地截断
+      if (emptyPages >= MAX_EMPTY_PAGES || page === MAX_PAGES - 1) break;
+      lastNextMs = nextMs;
+      start = nextMs;
+    }
+  } catch (error) {
+    failure = '弹幕处理失败，请稍后重试';
+  }
+
+  collected.sort((a, b) => a.time - b.time);
+  return { items: collected, truncated, failure };
+}
+
 async function fetchDanmaku(options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
     return finalize({ seriesId: '', vid: '', items: [], error: '弹幕请求无效' });
@@ -446,95 +533,48 @@ async function fetchDanmaku(options = {}) {
   }
 
   const task = (async () => {
+    const primary = await collectForIdentity({
+      vid, bookId: seriesId, device: options.device, transport, now, random,
+    });
+
+    // 补拉合并：上游按设备分片下发精选子集，本机设备分到的份额过少时并发补拉几台随机设备合并。
+    // 注入 transport 或显式身份的单测默认不启用，可通过 supplement:true 显式开启测试。
+    const supplementEnabled = options.supplement !== undefined
+      ? options.supplement === true
+      : (!transport && !explicitIdentity);
+
     const collected = [];
     const seen = new Set();
-    let start = 0;
-    let duration = EFFECTIVE_DURATION_MS;
-    let cursor = '';
-    let emptyPages = 0;
-    let truncated = false;
-    let failure = '';
-
-    try {
-      for (let page = 0; page < MAX_PAGES; page++) {
-        if (page > 0) await new Promise(resolve => setTimeout(resolve, PAGE_GAP_MS));
-
-        let payload;
-        try {
-          payload = await requestWindow({ vid, bookId: seriesId, start, duration, cursor, transport, now, random, device: options.device });
-        } catch (error) {
-          // 错误说明要能让用户自己判断：发生了什么、已经试过什么、还能做什么。
-          // 首页失败说明源不可用；后续页失败则保留已拿到的部分，不把整集判死。
-          // 不透传异常文本：Axios 错误可能携带签名 URL 或设备指纹。
-          failure = error?.code === 'DANMAKU_IDENTITY_IO'
-            ? '弹幕本机配置读取或保存失败，请检查资料目录权限后重试'
-            : collected.length
-            ? '后续弹幕加载中断，已保留已获取的部分'
-            : error?.code === 'ECONNABORTED' || error?.name === 'TimeoutError' || error?.code === 'ERR_CANCELED'
-              ? '弹幕接口响应超时（已用官方签名请求），可稍后再试'
-              : error?.response
-                ? `弹幕接口不可用（HTTP ${Number.isInteger(error.response.status) ? error.response.status : '错误'}），已尝试官方签名请求；可改用「本集评论」`
-                : '弹幕接口暂不可用（已尝试官方签名请求），请稍后重试';
-          break;
-        }
-
-        const { items: pageItems, nextMs, hasMore, cursor: nextCursor } = parsePage(payload, vid);
-        if (nextCursor) cursor = nextCursor;
-        if (pageItems.length) emptyPages = 0;
-        else emptyPages++;
-
-        for (const item of pageItems) {
-          const seconds = toSeconds(item.timeRaw);
-          if (seconds === null) continue;
-          const text = cleanControl(item.text);
-          if (!text || text.length > MAX_TEXT_LEN) continue;
-          const key = `${seconds.toFixed(3)}|${text}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          collected.push({ time: seconds, text, likes: item.likes, color: item.color, mode: item.mode });
-          if (collected.length >= MAX_ITEMS) break;
-        }
-
-        if (collected.length >= MAX_ITEMS) {
-          truncated = true;
-          break;
-        }
-        if (nextMs === null) {
-          if (hasMore === true) {
-            truncated = true;
-            if (!collected.length) failure = '弹幕接口未返回有效分页，请稍后重试';
-          }
-          break;
-        }
-        if (nextMs <= start || nextMs > MAX_TIME_SECONDS * 1000) {
-          truncated = true;
-          if (!collected.length) failure = '弹幕接口未返回有效分页，请稍后重试';
-          break;
-        }
-        if (emptyPages >= MAX_EMPTY_PAGES || page === MAX_PAGES - 1) {
-          truncated = true;
-          break;
-        }
-        start = nextMs;
-        // 上游拒绝超过 24 小时的窗口，所以 duration 向后延时要封顶
-        duration = Math.min(Math.max(duration, start + EFFECTIVE_DURATION_MS), MAX_DURATION_MS);
-        // 上游说"还有更多"但连续给空页 —— 上面的分页护栏会停止并注明截断。
+    const pushAll = list => {
+      for (const item of list) {
+        const key = `${item.time.toFixed(3)}|${item.text}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        collected.push(item);
       }
-    } catch (error) {
-      failure = '弹幕处理失败，请稍后重试';
+    };
+    pushAll(primary.items);
+
+    if (supplementEnabled && !primary.failure && collected.length < SUPPLEMENT_MIN_ITEMS) {
+      const extras = await Promise.all(Array.from({ length: SUPPLEMENT_DEVICES }, () => {
+        const device = { deviceId: sign.newDeviceId(), installId: sign.newDeviceId() };
+        return collectForIdentity({ vid, bookId: seriesId, device, transport, now, random }).catch(() => null);
+      }));
+      for (const extra of extras) if (extra?.items?.length) pushAll(extra.items);
+      collected.sort((a, b) => a.time - b.time);
     }
 
-    collected.sort((a, b) => a.time - b.time);
-
+    const limited = collected.slice(0, MAX_ITEMS);
+    const truncated = primary.truncated || limited.length < collected.length;
     // 缓存完整结果与完整列表；limit 只在呈现时裁剪，避免缓存被"半截"结果污染。
-    const result = finalize({ seriesId, vid, items: collected, truncated, error: failure });
+    const result = finalize({ seriesId, vid, items: limited, truncated, error: primary.failure });
     cache.set(cacheKey, {
-      expires: Date.now() + (failure ? CACHE_TTL_FAIL : CACHE_TTL_OK),
-      items: collected,
+      expires: Date.now() + (primary.failure ? CACHE_TTL_FAIL : CACHE_TTL_OK),
+      items: limited,
       result,
     });
     while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
-    return { result, items: collected };
+    return { result, items: limited };
   })();
 
   pending.set(cacheKey, task);
