@@ -400,6 +400,52 @@ test('clicking controls blurs them and maintains focus on .player-container', ()
   assert.equal(focused, container);
 });
 
+test('分类排序和题材组合从第 1 页开始，翻页保留条件，点击标签只选新题材并按最新上架排列', async () => {
+  const genres = [{ label: '古装', slug: 'cate_5007' }, { label: '爱情', slug: 'cate_5000' }];
+  const urls = [];
+  const state = client(async url => {
+    urls.push(url);
+    return response({ results: [], genres, hasMore: true });
+  });
+  state.currentTab.value = 'real-drama';
+  state.currentPage.value = 5;
+  await state.loadCatalog();
+  assert.equal(state.catalogGenres.value.length, 2);
+  assert.equal(state.genreSlugs.value.has('已完结'), false);
+  await state.changeCatalogFilters('hot_collect', 'cate_5007');
+  await state.changePage(1);
+  await state.changeCatalogFilters('online_time', state.genreSlugs.value.get('爱情'));
+  await state.changeCatalogFilters('hot_score', state.catalogGenre.value);
+  await state.changeCatalogFilters('hot_score', '');
+  assert.deepEqual(urls, [
+    '/api/catalog?category=real-drama&page=5',
+    '/api/catalog?category=real-drama&page=1&sort=hot_collect&genre=cate_5007',
+    '/api/catalog?category=real-drama&page=2&sort=hot_collect&genre=cate_5007',
+    '/api/catalog?category=real-drama&page=1&sort=online_time&genre=cate_5000',
+    '/api/catalog?category=real-drama&page=1&genre=cate_5000',
+    '/api/catalog?category=real-drama&page=1',
+  ]);
+});
+
+test('热门榜单只请求榜单数据，不带入分类筛选，也不预加载题材', async () => {
+  const requests = [];
+  const state = client(async url => {
+    requests.push(url);
+    if (url.includes('category=hot-drama')) return response({ results: [{ tags: ['古装'] }], hasMore: true });
+    return response({ results: [], genres: [{ label: '古装', slug: 'cate_5958' }] });
+  });
+  state.currentTab.value = 'comic-drama';
+  await state.changeCatalogFilters('online_time', 'cate_5958');
+  assert.equal(state.genreSlugs.value.get('古装'), 'cate_5958');
+  state.switchTab('hot-drama');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(state.sortableCatalog.value, false);
+  assert.equal(state.catalogGenre.value, '');
+  assert.equal(state.catalogGenres.value.length, 0);
+  await state.changePage(1);
+  assert.deepEqual(requests.slice(1), ['/api/catalog?category=hot-drama&page=1', '/api/catalog?category=hot-drama&page=2']);
+});
+
 test('catalog loading failure sets catalogError and retrying clears it', async () => {
   let shouldFail = true;
   const state = client(async () => {

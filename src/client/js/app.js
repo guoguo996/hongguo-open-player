@@ -21,6 +21,11 @@ const app = createApp({
     // 目录与短剧列表
     const currentDramas = ref([]);
     const currentPage = ref(1);
+    const catalogSort = ref('hot_score');
+    const catalogGenre = ref('');
+    const sortableCatalog = computed(() => ['real-drama', 'comic-drama'].includes(currentTab.value));
+    const catalogGenres = ref([]);
+    const genreSlugs = computed(() => new Map(catalogGenres.value.map(({ label, slug }) => [label, slug])));
     const loadingCatalog = ref(false);
     const catalogError = ref(null);
     const hasMore = ref(false);
@@ -1708,6 +1713,15 @@ const app = createApp({
 
     // ================= 目录与数据获取 =================
 
+    function changeCatalogFilters(sort, genre) {
+      if (!sortableCatalog.value) return;
+      catalogSort.value = sort;
+      catalogGenre.value = genre;
+      currentPage.value = 1;
+      window.scrollTo?.(0, 0);
+      return loadCatalog();
+    }
+
     async function loadCatalog() {
       const request = ++catalogRequest;
       loadingCatalog.value = true;
@@ -1721,6 +1735,10 @@ const app = createApp({
           url = `/api/${tab}`;
         } else {
           url = `/api/catalog?category=${tab}&page=${currentPage.value}`;
+          if (sortableCatalog.value) {
+            if (catalogSort.value !== 'hot_score') url += `&sort=${encodeURIComponent(catalogSort.value)}`;
+            if (catalogGenre.value) url += `&genre=${encodeURIComponent(catalogGenre.value)}`;
+          }
         }
         const response = await fetch(url);
         if (!response.ok) throw new Error(`加载失败 (${response.status})`);
@@ -1732,6 +1750,7 @@ const app = createApp({
         } else {
           if (data.error || data.success === false) throw new Error(data.error || '加载失败');
           currentDramas.value = data.results || [];
+          if (sortableCatalog.value && Array.isArray(data.genres)) catalogGenres.value = data.genres;
           hasMore.value = !!data.hasMore;
         }
       } catch (err) {
@@ -1954,6 +1973,8 @@ const app = createApp({
 
     async function handleSearch() {
       if (!searchKeyword.value.trim()) return;
+      catalogGenre.value = '';
+      catalogGenres.value = [];
       submittedKeyword = searchKeyword.value.trim();
       showSearchHistory.value = false;
       updateSearchHistory('add', submittedKeyword);
@@ -1970,6 +1991,8 @@ const app = createApp({
     }
 
     function switchTab(tab) {
+      catalogGenre.value = '';
+      catalogGenres.value = [];
       currentTab.value = tab;
       catalogError.value = null;
       leaveTheater();
@@ -1994,7 +2017,7 @@ const app = createApp({
 
     function changePage(delta) {
       currentPage.value = Math.max(1, currentPage.value + delta);
-      loadCatalog();
+      return loadCatalog();
     }
 
     function goHome() {
@@ -3829,6 +3852,7 @@ const app = createApp({
       hotTags,
       currentDramas,
       currentPage,
+      sortableCatalog, catalogSort, catalogGenre, catalogGenres, genreSlugs, changeCatalogFilters,
       loadingCatalog,
       hasMore,
       recommendItem,
