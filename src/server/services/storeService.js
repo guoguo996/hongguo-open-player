@@ -87,7 +87,7 @@ class StoreService {
   }
 
   async save(nextState) {
-    if (this.loadError) throw new Error('用户数据损坏且无可用备份，请备份数据文件后修复');
+    if (this.loadError) throw Object.assign(new Error('用户数据损坏且无可用备份，请备份数据文件后修复'), { code: 'USER_DATA_CORRUPT' });
     await fs.promises.mkdir(this.dataDir, { recursive: true });
     const tempFile = `${this.dataFile}.${randomUUID()}.tmp`;
     const backupTemp = `${tempFile}.bak`;

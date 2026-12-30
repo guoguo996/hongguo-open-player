@@ -95,7 +95,8 @@ function sendApiError(res, error) {
     SECURITY_BLOCKED: '视频源地址未通过安全检查',
     EACCES: '无法访问本地数据目录，请检查写入权限',
     EPERM: '无法保存本地数据，请稍后重试',
-    EBUSY: '本地数据文件正被占用，请稍后重试'
+    EBUSY: '本地数据文件正被占用，请稍后重试',
+    USER_DATA_CORRUPT: '本地数据文件已损坏，需修复 data/user_data.json'
   };
   logger.error('API', `${error.code || 'REQUEST_FAILED'} - ${error.message}`);
   res.status(status).json({ error: status === 400 ? error.message : messages[error.code] || '操作失败，请稍后重试' });

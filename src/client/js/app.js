@@ -3651,7 +3651,12 @@ const app = createApp({
           duration_sec: duration.value,
           watched_indexes: [...(watchedMap.value.get(activeSeries.value.series_id) || [])]
         })
-      }).then(response => { if (!response.ok) throw new Error('保存失败'); }).catch(() => notify('观看进度保存失败，请检查数据目录是否可写'));
+      }).then(async response => {
+        if (!response.ok) {
+          const data = await response.json().catch(() => null);
+          throw new Error(data?.error || `HTTP ${response.status}`);
+        }
+      }).catch(err => notify(`观看进度保存失败：${err?.message || '请稍后重试'}`));
       reportCloudProgress();
     }
 
