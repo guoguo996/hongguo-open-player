@@ -1852,6 +1852,7 @@ button.card-tag:hover, button.card-tag:focus-visible {
 }
 
 .episode-btn {
+  position: relative;
   height: 40px;
   background-color: var(--bg-card);
   border: 1px solid var(--border-color);
@@ -1881,8 +1882,26 @@ button.card-tag:hover, button.card-tag:focus-visible {
 }
 
 .episode-btn.watched:not(.active) {
-  color: var(--text-dim);
-  border-style: dashed;
+  background-color: #14171e;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  color: #5f6472;
+}
+
+.episode-btn.watched:not(.active):hover {
+  background-color: #1e222c;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #a0a6b3;
+}
+
+.episode-btn.watched:not(.active)::after {
+  content: '✓';
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  font-size: 9px;
+  line-height: 1;
+  color: #59606e;
+  pointer-events: none;
 }
 
 .eq-icon {
