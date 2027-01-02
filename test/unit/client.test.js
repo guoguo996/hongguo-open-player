@@ -1436,6 +1436,81 @@ test('fetchRelatedSeasons prefers official related works and shares the same dat
   assert.equal(requests.filter(u => u.endsWith('/related')).length, 1, '相关作品弹窗复用同一份数据请求');
 });
 
+test('列表和记录按所选剧集查看相关作品，忽略迟到响应并保留剧场状态', async () => {
+  const calls = [];
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  let finishFirst;
+  const state = client(async url => {
+    calls.push(url);
+    if (url === '/api/series/1/related') return new Promise(resolve => { finishFirst = resolve; });
+    if (url === '/api/series/2/related') return response({ success: true, items: [{ series_id: '3', upcoming: true }] });
+    if (url === '/api/account/reserves') return response({ success: true, items: [{ series_id: '3' }] });
+    return response({});
+  });
+  state.account.value.logged_in = true;
+  state.activeSeries.value = { series_id: '9', series_title: '之前播放的剧' };
+  state.seriesBaseTitle.value = '之前播放的剧';
+  state.openSeasonsModal({ series_id: '1', series_title: '第一部剧' });
+  state.closeSeasonsModal();
+  const record = { series_id: '2', title: '第二部剧第三季' };
+  state.openSeasonsModal(record);
+  await tick();
+  finishFirst(response({ success: true, items: [{ series_id: '4' }] }));
+  await tick();
+  assert.equal(state.seasonsModalTitle.value, '第二部剧');
+  assert.equal(state.relatedWorks.value[0].series_id, '3');
+  assert.equal(state.reservedIds.value.has('3'), true);
+  assert.equal(state.viewMode.value, 'catalog');
+  assert.equal(state.activeSeries.value.series_id, '9');
+  assert.equal(state.seriesBaseTitle.value, '之前播放的剧');
+  assert.equal(state.relatedSeasons.value.length, 0);
+  state.closeSeasonsModal();
+  state.openSeasonsModal(record);
+  await tick();
+  assert.deepEqual(calls, ['/api/series/1/related', '/api/series/2/related', '/api/account/reserves']);
+  await state.loadRelatedWorks({ force: true });
+  assert.equal(calls.filter(url => url === '/api/series/2/related').length, 2);
+});
+
+test('列表弹窗在预约记录返回失败后会于下次打开时重试', async () => {
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  let reserveCalls = 0;
+  const state = client(async url => {
+    if (url === '/api/series/2/related') return response({ success: true, items: [{ series_id: '3', upcoming: true }] });
+    if (url === '/api/account/reserves') {
+      reserveCalls++;
+      return reserveCalls === 1
+        ? response({ success: false, notice: '暂不可用' })
+        : response({ success: true, items: [{ series_id: '3' }] });
+    }
+    return response({});
+  });
+  state.account.value.logged_in = true;
+  const record = { series_id: '2', title: '第二部剧' };
+  state.openSeasonsModal(record);
+  await tick();
+  assert.equal(reserveCalls, 1);
+  assert.equal(state.accountRecords.value.reserves.loaded, false);
+  assert.equal(state.reservedIds.value.has('3'), false);
+  state.closeSeasonsModal();
+  state.openSeasonsModal(record);
+  await tick();
+  assert.equal(reserveCalls, 2);
+  assert.equal(state.accountRecords.value.reserves.loaded, true);
+  assert.equal(state.reservedIds.value.has('3'), true);
+});
+
+test('列表弹窗可重新播放上次退出剧场的作品', async () => {
+  const series = { series_id: '7', series_title: '旧剧', episodes: [{ vid: '11', vid_index: 1 }] };
+  const state = client(async url => url === '/api/series/7' ? response(series) : response({ items: [], results: [] }));
+  state.activeSeries.value = series;
+  state.openSeasonsModal({ series_id: '8', series_title: '新剧' });
+  await state.selectSeason(series);
+  assert.equal(state.showSeasonsModal.value, false);
+  assert.equal(state.viewMode.value, 'theater');
+  assert.equal(state.activeSeries.value.series_id, '7');
+});
+
 test('fetchRelatedSeasons places a trailing-digit season title at its real position', async () => {
   const relatedItems = [
     { series_id: '1', title: '千橘砸途，结伴同行的时光', cover: 'c1', episode_count: 112, season_label: '第1季' },

@@ -168,6 +168,11 @@ const app = createApp({
     const isCheckingSeasons = ref(false);
     const seriesBaseTitle = ref('');
     const showSeasonsModal = ref(false);
+    // 列表预览不改变剧场当前播放的剧集和侧栏。
+    const listSeasonsTarget = ref(null);
+    const seasonsModalTitle = computed(() => listSeasonsTarget.value?.title || seriesBaseTitle.value);
+    let seasonsTrigger = null;
+    let relatedWorksRequest = 0;
     const sidebarTab = ref('episodes'); // 'episodes' | 'seasons'
     const titleCopied = ref(false);
     let titleCopiedTimer = null;
@@ -1243,9 +1248,9 @@ const app = createApp({
           slot.notice = data?.notice || data?.error || '加载失败';
           if (data?.need_login) await loadAccountStatus();
         }
-        slot.loaded = kind !== 'favorites' || Boolean(data?.success);
+        slot.loaded = !['favorites', 'reserves'].includes(kind) || Boolean(data?.success);
       } catch (_) {
-        if (kind === 'favorites') slot.loaded = false;
+        if (kind === 'favorites' || kind === 'reserves') slot.loaded = false;
         slot.notice = '网络异常，加载失败';
       } finally {
         slot.loading = false;
@@ -1366,25 +1371,25 @@ const app = createApp({
     }
 
     async function loadRelatedWorks(options) {
-      const seriesId = activeSeries.value?.series_id;
+      const seriesId = listSeasonsTarget.value?.id || activeSeries.value?.series_id;
       if (!seriesId || relatedWorksLoading.value) return;
       const force = options === true || options?.force === true;
-      if (!force && relatedWorksCache.has(String(seriesId))) {
-        const cached = relatedWorksCache.get(String(seriesId));
-        relatedWorks.value = cached.items.slice();
-        relatedWorksNotice.value = cached.notice || '';
-        syncSeasonsFromRelatedWorks(cached.items, cached.self_online_at);
-        return;
-      }
+      const request = ++relatedWorksRequest;
       relatedWorksLoading.value = true;
       relatedWorksNotice.value = '';
       try {
         const data = await fetchRelatedWorksData(seriesId, { force });
-        relatedWorks.value = data.items || [];
+        if (request !== relatedWorksRequest) return;
+        relatedWorks.value = data.items.slice();
         relatedWorksNotice.value = data.notice || '';
-        if (data.success) syncSeasonsFromRelatedWorks(data.items || [], data.self_online_at);
+        if (listSeasonsTarget.value) {
+          if (account.value.logged_in && data.items.some(work => work.upcoming) &&
+              (force || !accountRecords.value.reserves.loaded)) loadAccountRecords('reserves');
+        } else if (data.success && activeSeries.value?.series_id === seriesId) {
+          syncSeasonsFromRelatedWorks(data.items, data.self_online_at);
+        }
       } finally {
-        relatedWorksLoading.value = false;
+        if (request === relatedWorksRequest) relatedWorksLoading.value = false;
       }
     }
 
@@ -2489,8 +2494,6 @@ const app = createApp({
         if (related.success && related.items.length > 0) {
           currentItem.online_at = Number(related.self_online_at) || 0;
           const result = buildSeasonsFromRelated(currentItem, related.items);
-          relatedWorks.value = related.items.slice();
-          relatedWorksNotice.value = related.notice || '';
           // 待上线作品需要在系列全季中直接预约：提前回读预约记录，按钮才能显示“已预约”
           if (related.items.some(work => work.upcoming)) loadReservedIds();
           seasonsCache.set(baseTitle, result);
@@ -2563,7 +2566,7 @@ const app = createApp({
         openSeasonsModal();
         return;
       }
-      if (season.series_id === activeSeries.value?.series_id) {
+      if (viewMode.value === 'theater' && season.series_id === activeSeries.value?.series_id) {
         closeSeasonsModal();
         return;
       }
@@ -2906,21 +2909,29 @@ const app = createApp({
       notify('下载目录已更新');
     }
 
-    function openSeasonsModal() {
+    function openSeasonsModal(item, trigger) {
+      if (item && !item.series_id) return;
+      const title = item?.series_title || item?.title || '未知剧名';
+      listSeasonsTarget.value = item ? { id: item.series_id, title: parseSeasonInfoLoose(title).baseTitle || title } : null;
+      seasonsTrigger = trigger || null;
+      relatedWorks.value = [];
+      relatedWorksLoading.value = false;
       showSeasonsModal.value = true;
       loadRelatedWorks();
-      loadReservedIds();
-      if (typeof nextTick === 'function') {
-        nextTick(() => {
-          const modal = document?.querySelector?.('.seasons-modal');
-          modal?.focus?.();
-        });
-      }
+      if (!item) loadReservedIds();
+      nextTick(() => document.querySelector?.('.related-works-modal')?.focus());
     }
 
     function closeSeasonsModal() {
       showSeasonsModal.value = false;
-      keepPlayerFocus();
+      relatedWorksRequest++;
+      relatedWorksLoading.value = false;
+      listSeasonsTarget.value = null;
+      clearTimeout(pendingReserveTimer);
+      pendingReserveId.value = '';
+      if (seasonsTrigger) seasonsTrigger.focus({ preventScroll: true });
+      else keepPlayerFocus();
+      seasonsTrigger = null;
     }
 
     function onSeasonsModalKeydown(e) {
@@ -2934,7 +2945,6 @@ const app = createApp({
     function searchSeriesGlobally(keyword) {
       closeSeasonsModal();
       closeDramaDetail();
-      leaveTheater();
       searchKeyword.value = keyword || seriesBaseTitle.value;
       handleSearch();
     }
@@ -2974,7 +2984,7 @@ const app = createApp({
       setControlsHidden(false);
       clearTimeout(controlsHideTimer);
       showDramaDetailModal.value = false;
-      showSeasonsModal.value = false;
+      if (showSeasonsModal.value) closeSeasonsModal();
       showSeriesCommentsModal.value = false;
       relatedWorks.value = [];
       relatedWorksNotice.value = '';
@@ -3962,7 +3972,7 @@ const app = createApp({
       onDramaModalKeydown,
       relatedSeasons,
       isCheckingSeasons,
-      seriesBaseTitle,
+      seriesBaseTitle, seasonsModalTitle,
       showSeasonsModal,
       sidebarTab,
       switchSidebarTab,

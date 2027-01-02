@@ -356,14 +356,27 @@
                     <span v-if="cloudRecordKind === 'favorites' && item.favorited_at">{{ formatRecordTime(item.favorited_at) }}</span>
                   </div>
                 </div>
-                <button v-if="cloudRecordKind === 'favorites' && item.series_id" type="button"
-                  class="record-uncollect" :class="{ confirming: pendingUncollectId === item.series_id }"
-                  :disabled="favoriteBusy" title="5 秒内再次点击确认取消收藏"
-                  :aria-label="(pendingUncollectId === item.series_id ? '确认取消收藏' : '取消收藏') + '《' + item.title + '》'"
-                  @click.stop="askUncollect(item)" @blur="clearPendingUncollect"
-                  @keydown.enter="$event.repeat && $event.preventDefault()">
-                  {{ pendingUncollectId === item.series_id ? '确认取消？' : '取消收藏' }}
-                </button>
+                <div v-if="item.series_id" class="record-actions">
+                  <button type="button" class="record-seasons" title="系列全集" aria-haspopup="dialog"
+                    :aria-label="'查看《' + item.title + '》系列全集'" @click.stop="openSeasonsModal(item, $event.currentTarget)">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                      <rect x="2" y="9" width="20" height="13" rx="2" />
+                      <path d="M5 5.5h14M8 2h8" />
+                      <path d="M10 12.5v6l5-3z" fill="currentColor" stroke="none" />
+                    </svg>
+                  </button>
+                  <button v-if="cloudRecordKind === 'favorites'" type="button"
+                    class="record-uncollect" :class="{ confirming: pendingUncollectId === item.series_id }"
+                    :disabled="favoriteBusy" :title="pendingUncollectId === item.series_id ? '5 秒内再次点击确认取消收藏' : '取消收藏'"
+                    :aria-label="(pendingUncollectId === item.series_id ? '确认取消收藏' : '取消收藏') + '《' + item.title + '》'"
+                    @click.stop="askUncollect(item)" @blur="clearPendingUncollect"
+                    @keydown.enter="$event.repeat && $event.preventDefault()">
+                    <template v-if="pendingUncollectId === item.series_id">确认取消？</template>
+                    <svg v-else width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="m12 2 3.13 6.46 7.11 1.02-5.13 4.98 1.2 7.09L12 18.2l-6.31 3.35 1.2-7.09-5.13-4.98 7.11-1.02z" />
+                    </svg>
+                  </button>
+                </div>
                 <span v-if="!item.upcoming && item.series_id" class="record-play-hint" aria-hidden="true">▶</span>
               </div>
             </div>
@@ -417,12 +430,17 @@
               <span v-if="drama.watched_index" class="progress-badge">已看至第 {{ drama.watched_index }} 集</span>
             </div>
             <div class="card-info">
-              <button type="button" class="card-favorite" :disabled="favoriteBusy"
-                :aria-pressed="isFavorite(drama)"
-                :aria-label="(isFavorite(drama) ? '取消收藏' : '收藏') + '《' + drama.series_title + '》'"
-                @click.stop="toggleCollect(drama)">
-                {{ isFavorite(drama) ? '★ 已收藏' : '☆ 收藏' }}
-              </button>
+              <div class="card-actions">
+                <button type="button" class="card-favorite" :disabled="favoriteBusy"
+                  :aria-pressed="isFavorite(drama)"
+                  :aria-label="(isFavorite(drama) ? '取消收藏' : '收藏') + '《' + drama.series_title + '》'"
+                  @click.stop="toggleCollect(drama)">
+                  {{ isFavorite(drama) ? '★ 已收藏' : '☆ 收藏' }}
+                </button>
+                <button v-if="drama.series_id" type="button" class="card-seasons" aria-haspopup="dialog"
+                  :aria-label="'查看《' + drama.series_title + '》系列全集'"
+                  @click.stop="openSeasonsModal(drama, $event.currentTarget)">系列全集</button>
+              </div>
               <h4 class="drama-title" :title="drama.series_title">{{ drama.series_title }}</h4>
               <div class="card-tags">
                 <template v-for="(t, i) in (drama.tags || []).slice(0, 3)" :key="i">
@@ -653,7 +671,7 @@
                     type="button"
                     class="sidebar-seasons-btn" 
                     :class="{ loading: isCheckingSeasons }"
-                    @click.stop="openSeasonsModal"
+                    @click.stop="openSeasonsModal()"
                     :title="isCheckingSeasons && relatedSeasons.length === 0 ? '正在获取系列各季...' : ('点击查看《' + seriesBaseTitle + '》系列全季 (' + relatedSeasons.length + ' 季)')"
                   >
                     <span class="seasons-btn-icon">📚</span>
@@ -742,7 +760,7 @@
                 <span v-if="isCheckingSeasons && relatedSeasons.length > 0" class="spinner-small"></span>
                 <span>{{ isCheckingSeasons ? '正在加载系列全季…' : '已按剧集顺序排好序' }}</span>
               </span>
-              <button type="button" class="panel-expand-btn" @click="openSeasonsModal" title="弹窗大图浏览">⛶ 弹窗大图</button>
+              <button type="button" class="panel-expand-btn" @click="openSeasonsModal()" title="弹窗大图浏览">⛶ 弹窗大图</button>
             </div>
             <div class="sidebar-seasons-list">
               <div v-if="relatedSeasons.length === 0" class="sidebar-seasons-loading">
@@ -1062,12 +1080,12 @@
 
     <!-- 相关作品对话框（官方相关作品接口，content_type=1007 为待上线可预约） -->
     <div v-if="showSeasonsModal" class="seasons-modal-overlay" @click.self="closeSeasonsModal" @keydown="onSeasonsModalKeydown">
-      <div class="seasons-modal related-works-modal" role="dialog" aria-modal="true" tabindex="-1" :aria-label="'《' + seriesBaseTitle + '》相关作品'">
+      <div class="seasons-modal related-works-modal" role="dialog" aria-modal="true" tabindex="-1" :aria-label="'《' + seasonsModalTitle + '》相关作品'">
         <div class="seasons-modal-header">
           <div class="seasons-header-main">
             <div class="seasons-header-title-row">
               <span class="seasons-header-icon">🔮</span>
-              <h3 class="seasons-header-title">《{{ seriesBaseTitle }}》相关作品</h3>
+              <h3 class="seasons-header-title">《{{ seasonsModalTitle }}》相关作品</h3>
             </div>
             <p class="seasons-header-subtitle">已上线的可直接播放；待上线的下一季可预约</p>
           </div>
@@ -1115,8 +1133,8 @@
         </div>
 
         <div class="seasons-modal-footer">
-          <button type="button" class="seasons-search-fallback-btn" @click="searchSeriesGlobally(seriesBaseTitle)">
-            🔍 在全站搜索“{{ seriesBaseTitle }}”全部短剧
+          <button type="button" class="seasons-search-fallback-btn" @click="searchSeriesGlobally(seasonsModalTitle)">
+            🔍 在全站搜索“{{ seasonsModalTitle }}”全部短剧
           </button>
           <button type="button" class="seasons-close-footer-btn" @click="closeSeasonsModal">关闭</button>
         </div>
