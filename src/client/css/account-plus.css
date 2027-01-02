@@ -282,7 +282,52 @@
   font-size: 11px;
 }
 .record-play-hint { color: var(--accent); font-size: 14px; flex: none; }
-.card-favorite, .record-uncollect {
+.record-item:has(.record-actions) .record-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  line-height: 17px;
+}
+.record-item:has(.record-uncollect) .record-meta {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 64px;
+  padding-bottom: 3px;
+  gap: 10px;
+}
+.record-item:has(.record-uncollect) .record-title { margin: 0; }
+.record-item:has(.record-uncollect) .record-sub {
+  /* 为向左展开的确认按钮留出空间，切换状态时不挤动标题和时间。 */
+  margin-right: 42px;
+  align-items: center;
+  gap: 5px;
+  line-height: 17px;
+  white-space: nowrap;
+}
+.record-item:has(.record-uncollect) .record-sub span + span::before {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 5px;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: #646e80;
+}
+.record-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  flex: 0 0 28px;
+  min-width: 0;
+}
+.card-actions { display: flex; gap: 6px; margin-bottom: 8px; }
+.card-actions button, .record-actions button {
   flex: none;
   padding: 4px 10px;
   border: 1px solid var(--border-color);
@@ -292,10 +337,22 @@
   font-size: 12px;
   cursor: pointer;
 }
-.card-favorite { align-self: flex-start; margin-bottom: 8px; }
-.card-favorite[aria-pressed="true"] { color: #fbbf24; }
-.record-uncollect { min-width: 7em; }
-.card-favorite:hover:not(:disabled), .record-uncollect:hover:not(:disabled) { border-color: var(--accent); }
+.card-actions button { flex: 1; padding-inline: 6px; white-space: nowrap; }
+.record-actions button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  white-space: nowrap;
+  background: #282f3e;
+  border-color: #333b4c;
+  color: #bac3d3;
+}
+.card-favorite[aria-pressed="true"], .record-uncollect svg { color: #fbbf24; }
+.record-uncollect.confirming { width: 76px; }
+.card-actions button:hover:not(:disabled), .record-actions button:hover:not(:disabled) { border-color: var(--accent); }
+.card-seasons:hover, .record-seasons:hover { color: var(--accent); }
 .card-favorite:disabled, .record-uncollect:disabled { cursor: wait; opacity: 0.65; }
 .record-notice { margin: 10px 0 0; color: var(--text-dim); font-size: 12px; }
 
